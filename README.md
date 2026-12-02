@@ -134,7 +134,6 @@ Day to day:
 | `clock` | the clock tree with frequencies | also `--html` | yes |
 | `rtt` | SEGGER RTT terminal on channel 0 | yes | through the MEM-AP while the core runs |
 | `fdx` | the image's FDX link: one line per packet, `--send`/`--expect`, or `--close`; `--all` for every image's link in one terminal | through `AD:` while the cores run | through the MEM-AP while the core runs |
-| `swtrace` | software trace records (`RUSTVISOR_TRACE`): drain, pair IPC sends with receives, latency per direction, auto-backup to `.rvdbg/swtrace/latest.csv`, `--csv`, `--html [FILE]`, `--open`; `--from [CSV\|latest]` without a probe | through `AD:` while the cores run | through the MEM-AP while the core runs |
 | `reset`, `restart` | reset and halt at the reset vector, closing every image's FDX link (`--keep-links` leaves them); `reset --go` / `restart` also resumes immediately | yes | `reset halt` |
 | `attach` | connect without resetting | `SYStem.Mode Attach` | yes |
 | `run-until <symbol\|addr>` | run a halted core to a symbol or address | on-chip breakpoint | hardware breakpoint |
@@ -226,7 +225,6 @@ the SR6P6 defaults.
 | `[clock]` | frequencies only the board knows, for `clock` and check files: `XOSC = "40MHz"` |
 | `[rtt]` | `symbol`, `control_block_address`, `poll_interval` |
 | `[fdx]` | `symbol`: the images' FDX link (default `RUSTVISOR_FDX`) |
-| `[swtrace]` | `map`: which VM each trace channel is, for `swtrace --html` (`{ C0C0 = "VM1", guest0 = "VM1:C0C0" }`) |
 | `[trace32]` | `sys`, `host`, `executable`, `binary`, `config`, `debug_adapter`, `rcl_port`, `dap_port`, `dap_backend_port`, `dap_backend_timeout`, `operation_timeout` |
 | `[trace32.target]` | `cpu`, `cores`, `mem_access`, `jtag_clock`, `dual_port` |
 | `[trace32.flash]` | `chip` or `script` (see below), `args` |
@@ -490,50 +488,6 @@ links are open and which core has a stop record. A packet the image has not
 read is reported, `:last` shows the last packets received (kept in
 `.rvdbg/fdx-history`), `:help` lists the local commands, `::text` sends
 `:text`. `reset` clears the history.
-
-### Software trace
-
-rustvisor-sdk's `rustvisor-swtrace` writes 16-byte records (its
-`debug/swtrace/FORMAT.md`) into one FDX channel per writer: `RUSTVISOR_TRACE` in a
-Guest, `RUSTVISOR_TRACE_<suffix>` for further ones (one per core). `rvdbg
-swtrace` drains every such channel of the ELF and the extra images (or only
-`--guest n`, repeatable), counts the records and the losses (`DROPPED`
-records, FDX drop markers), pairs each `IPC_SEND` with the `IPC_RECV` of the
-same direction and sequence in another image and prints the one-way latency
-per direction (count, min, median, p90, p99, max, mean, in ns). For EL2's
-channels (`EL2_ENTRY`/`EL2_EXIT` records) it gives the time in EL2 per entry,
-by kind (hvc, irq, sgi, notice).
-`--csv FILE` also writes every record, merged by time. Reading consumes:
-a second `swtrace` shows only what came since. A closed channel reads as
-"not traced". Times are on one axis only when every core's CNTVOFF is the
-same (0 on SR6P6).
-
-`--html FILE` also draws the records as a VM state timeline: a
-self-contained page (no network) with one panel per VM, EL1 and EL2 as rows
-(EL2 blocks by how EL2 was entered, from the `EL2_ENTRY`/`EL2_EXIT` pairs),
-the IPC messages linked from sender to receiver, and per-panel statistics;
-click a block or a link for its details. Times are nanoseconds from the
-first record (the frequency comes from `START`, which only a channel's first
-read has). A stretch longer than 10 ms with no record on any channel (the
-wait for a manual command, say) is folded into a narrow break labelled with
-its length, on the time axis and the whole-run overview; the threshold, or
-off, is under Options. The records say neither which VM a core runs nor which core an
-image is on: `[swtrace] map` in rvdbg.toml (or `--map KEY=VM[:CORE]`,
-repeatable, on top) does, `C0C0 = "VM1"` for the EL2 channel
-`RUSTVISOR_TRACE_C0C0` and `guest0 = "VM1:C0C0"` for an image's channel;
-without it each channel is a panel of its own. `--from FILE` reads the
-records from a file `--csv` wrote instead of the board, so an earlier run can
-be drawn again without a probe (rvdbg.toml only for the map). The page's data
-format, `rustvisor-timeline/3`, is in [docs/timeline-format.md](docs/timeline-format.md).
-
-```sh
-rvdbg swtrace --json
-rvdbg swtrace --guest guest0 --guest 1 --csv trace.csv
-rvdbg swtrace --html --open
-rvdbg swtrace --from latest --open --map C0C0=VM1 --map guest0=VM1:C0C0
-```
-
-Board drains with records automatically back up raw CSV to `.rvdbg/swtrace/latest.csv` (unless `--csv` is given), so `rvdbg swtrace --from latest` can always redraw later. `--html` defaults to `.rvdbg/swtrace/latest.html` when omitted, and `--open` launches the system browser.
 
 ## Inspecting the target
 
@@ -814,7 +768,7 @@ asking. In the project's `.claude/settings.json`:
 
 `check` is allowed with **exact** command lines rather than a `:*` prefix: a
 prefix rule would also allow `check … --halt`, which stops the core.
-Everything else (`flash`, `load`, `open`, `rtt`, `fdx`, `swtrace` (it consumes the records), `ram` (it can write), `attach`, `reset`,
+Everything else (`flash`, `load`, `open`, `rtt`, `fdx`, `ram` (it can write), `attach`, `reset`,
 `down`, `halt`, `go`, `run-until`, `do`, `cmd`, `check --halt`) still asks. For these
 rules to match, run the commands inside the project (no `--config` or
 `--backend` before the command) and put `--json` after the command's

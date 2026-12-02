@@ -1,7 +1,10 @@
 # Timeline data format `rustvisor-timeline/3`
 
-What the timeline page (`crates/rustvisor-debug/assets/timeline.html`) reads. `rvdbg swtrace --html` writes it
-(`src/timeline.rs`) and embeds it in the page; any other tool may write it too: put it into
+What the timeline page (`crates/rustvisor-debug/assets/timeline.html`) reads. No rvdbg
+command writes it any more: `rvdbg swtrace`, which drew software trace records with it, was
+removed (rustvisor-sdk 2026-12-02, its `docs/archive/trace_plan.md`). The page stays as a
+template for other tools, such as an ETM/ETR exporter (rustvisor-sdk
+`docs/24-freertos-can-gateway-plan.md`): put the data into
 `<script id="timeline-data" type="application/json">` of the page, or serve the page with
 `?data=FILE` next to it.
 
@@ -11,7 +14,7 @@ What the timeline page (`crates/rustvisor-debug/assets/timeline.html`) reads. `r
   "title": "…", "lede": "…", "meta": […], "coverage": {…}, "footnote": "…", "resolution_ns": 50, "boundary": "…",
   "fold_ns": 10000000,
   "runs": [{
-    "key": "both", "name": "…", "note": "…", "source": "el2-ping-traced.csv",
+    "key": "both", "name": "…", "note": "…", "source": "run.csv",
     "t0": 26843528498275, "span": 12563988050,
     "units": [{"vm": "VM1", "core": "C0C0", "ring": "EL2 ring C0C0 + guest0 ring",
                "segs": [[0, 58250, "unknown", ""],
@@ -40,7 +43,7 @@ What the timeline page (`crates/rustvisor-debug/assets/timeline.html`) reads. `r
   | `el1` | `app` (guest code) | | green |
   | `el1` | `isr` | `name`, `msg`, `parts` (spans inside it, `[start, end, kind]`, e.g. the `ipc-read` of the ISR that receives) | orange; parts as a thin outlined bar inside |
   | `el1` | `ipc-write` (guest-ipc send) / `ipc-read` (the receiving ISR: IAR, recv until empty, EOI) | `msg` | teal, filled / outlined; labelled IPC write / IPC read |
-  | `el2` | how EL2 was entered (`debug/swtrace/FORMAT.md` EL2_EXIT flags): `hvc`, `IRQ` (physical interrupt), `SGI` (the guest wrote ICC_SGI1R, trapped), `notice` (FIQ from another core's EL2) | `op` (what EL2 does: `notify send`, `notice → inject`, `inject IRQ`; the block's label), `vec` (entry vector), `detail` (hvc: `r0`), `sent` (when EL2 wrote the notice carrier; drawn as a tick, links start there), `msg` | entered via HVC steel blue, else navy |
+  | `el2` | how EL2 was entered: `hvc`, `IRQ` (physical interrupt), `SGI` (the guest wrote ICC_SGI1R, trapped), `notice` (FIQ from another core's EL2) | `op` (what EL2 does: `notify send`, `notice → inject`, `inject IRQ`; the block's label), `vec` (entry vector), `detail` (hvc: `r0`), `sent` (when EL2 wrote the notice carrier; drawn as a tick, links start there), `msg` | entered via HVC steel blue, else navy |
   | `unknown` | empty (before the ring's START) | | hatched |
 
   Without `op` an EL2 block is labelled by how it was entered (`hypercall`, `IRQ`, `SGI`).
@@ -59,11 +62,7 @@ What the timeline page (`crates/rustvisor-debug/assets/timeline.html`) reads. `r
   message. Every segment and pending interval with `msg` = i belongs to message i: clicking any of
   them highlights the whole chain and lists its stages (an EL2 block with `sent` as entry → carrier
   written and carrier written → exit, an ISR with its parts, a pending interval with its waiting
-  part). Without such blocks (what `rvdbg swtrace` writes today) the two records are markers on
-  the EL1 row.
-- Not resolved by these records: an EL2 block starts after the exception entry and the entry stub
-  and ends before the EL2_EXIT record is written, the exit stub runs and eret returns; those parts are
-  drawn as EL1 (`boundary` says so on the page).
-- What `rvdbg swtrace --html` writes: `el1`/`app`, `el2` blocks by reason with `vec` and, for
-  `hvc`, `detail`, `unknown` before a channel's `START`, and `msgs`. ISR and IPC blocks, `op`,
-  `sent` and `pending` need records the images do not write yet; another tool can write them.
+  part). Without such blocks the two records are markers on the EL1 row.
+- `boundary` says on the page what the source could not resolve; the software trace, for
+  example, saw an EL2 block only from after the exception entry and the entry stub to before its
+  exit record, the exit stub and eret, and drew those parts as EL1.

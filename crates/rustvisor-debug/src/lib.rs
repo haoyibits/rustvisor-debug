@@ -6,9 +6,6 @@
 //! as an `rvdbg --json` pipe session.
 //! [`fdx`] is the FDX link of rustvisor's images, over any memory access;
 //! [`stop`] decodes the hypervisor's stop records.
-//! [`swtrace`] decodes and pairs the software trace records (rustvisor-sdk
-//! `debug/swtrace/FORMAT.md`) that `rvdbg swtrace` reads; [`timeline`] draws them
-//! as a VM state timeline page (`rvdbg swtrace --html`).
 //!
 //! ```no_run
 //! let config = rustvisor_debug::config::load("rvdbg.toml".as_ref())?;
@@ -20,5 +17,3 @@
 pub mod config;
 pub mod fdx;
 pub mod stop;
-pub mod swtrace;
-pub mod timeline;

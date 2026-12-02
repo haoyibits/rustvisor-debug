@@ -315,8 +315,6 @@ enum Commands {
     },
     /// FDX link of an image while the cores run: each line typed is a packet to the target, each packet from it a line; --all watches every image's link (Ctrl-C or :q to stop)
     Fdx(FdxArgs),
-    /// Software trace records (rustvisor-swtrace) of the images while the cores run: drain each image's RUSTVISOR_TRACE channels, pair IPC sends with their receives, one-way latency per direction
-    Swtrace(SwtraceArgs),
     /// Words of ordinary RAM in bulk while the cores run (TRACE32 AD:, the OpenOCD MEM-AP); never MMIO or coprocessor registers, use mem for those
     Ram {
         /// An address, `[image:]symbol[+offset]` (`0..2:MAILBOX+0x3c`), or `location=value`
@@ -362,36 +360,10 @@ struct FdxArgs {
     close: bool,
 }
 
-/// The options of `rvdbg swtrace`.
 impl FdxArgs {
     fn interactive(&self) -> bool {
         !self.close && self.send.is_empty() && self.expect.is_empty()
     }
-}
-
-#[derive(Debug, clap::Args)]
-struct SwtraceArgs {
-    /// Only these images: el2, guest<n>, <n>, or a range like 0..2; repeat for several (default: every image that has the symbol)
-    #[arg(long, value_name = "NAME|N")]
-    guest: Vec<String>,
-    /// Channel symbol; SYMBOL_<suffix> are channels too (default: RUSTVISOR_TRACE)
-    #[arg(long)]
-    symbol: Option<String>,
-    /// Also write every record, merged by time, to FILE as CSV
-    #[arg(long, value_name = "FILE", conflicts_with = "from")]
-    csv: Option<PathBuf>,
-    /// Also draw the records as a VM state timeline page in FILE (self-contained HTML; defaults to .rvdbg/swtrace/latest.html)
-    #[arg(long, value_name = "FILE", num_args = 0..=1, default_missing_value = "latest")]
-    html: Option<PathBuf>,
-    /// Generate the HTML timeline and open it in the default browser
-    #[arg(long)]
-    open: bool,
-    /// Read the records from a CSV that --csv wrote (or 'latest' for the last board backup) instead of the board (no probe needed)
-    #[arg(long, value_name = "CSV", conflicts_with = "guest")]
-    from: Option<PathBuf>,
-    /// For --html: KEY=VM[:CORE], the VM a core's EL2 channel is (C0C0=VM1) and the VM and core of an image's channel (guest0=VM1:C0C0); repeatable, over swtrace.map
-    #[arg(long, value_name = "KEY=VM[:CORE]")]
-    map: Vec<String>,
 }
 
 fn main() -> ExitCode {
@@ -497,20 +469,6 @@ fn run(cli: Cli) -> Result<u8, String> {
     }
     if let Commands::Skill { dir } = &command {
         return install_skill(dir.as_deref());
-    }
-    if let Commands::Swtrace(args) = &command
-        && args.from.is_some()
-    {
-        // From a file: no probe, and rvdbg.toml only for swtrace.map.
-        let config = match config::find(cli.config.as_deref(), &cwd) {
-            Ok(path) => Some(config::load(&path)?),
-            Err(_) if cli.config.is_none() => None,
-            Err(error) => return Err(error),
-        };
-        let Commands::Swtrace(args) = command else {
-            unreachable!()
-        };
-        return swtrace_from(config.as_ref(), cli.json, args);
     }
     let path = config::find(cli.config.as_deref(), &cwd)?;
     let mut config = config::load(&path)?;
@@ -850,7 +808,6 @@ fn execute(env: &mut Env, command: Commands) -> Result<u8, String> {
         Commands::Restart { keep_links } => reset(env, keep_links, true),
         Commands::Cores => cores(env),
         Commands::Images => images(env),
-        Commands::Swtrace(args) => swtrace(env, args),
         Commands::Ram {
             location,
             args,
@@ -1467,278 +1424,6 @@ fn images(env: &mut Env) -> Result<u8, String> {
             code: 0,
         }),
     )
-}
-
-/// `rvdbg swtrace`: every trace channel of the chosen images, drained in
-/// one go (reading consumes), then the report.
-fn swtrace(env: &mut Env, args: SwtraceArgs) -> Result<u8, String> {
-    use rustvisor_debug::swtrace;
-    let config = env.config;
-    let json = env.json;
-    if args.from.is_some() {
-        return swtrace_from(Some(config), json, args);
-    }
-    let map = swtrace_map(Some(config), &args.map)?;
-    let symbol = args.symbol.unwrap_or_else(|| swtrace::SYMBOL.to_string());
-    let explicit = !args.guest.is_empty();
-    let images: Vec<(String, PathBuf)> = if explicit {
-        let mut all_names = vec!["el2".to_string()];
-        all_names.extend((0..config.extra_elf.len()).map(|n| format!("guest{n}")));
-        let mut chosen_indices = Vec::new();
-        for spec in &args.guest {
-            let resolved = rustvisor_debug::fdx::resolve_targets(spec, &all_names)
-                .map_err(|error| format!("--guest {error}"))?;
-            for idx in resolved {
-                if !chosen_indices.contains(&idx) {
-                    chosen_indices.push(idx);
-                }
-            }
-        }
-        chosen_indices
-            .into_iter()
-            .map(|idx| {
-                if idx == 0 {
-                    ("elf".to_string(), config.elf.clone())
-                } else {
-                    let n = idx - 1;
-                    (format!("guest{n}"), config.extra_elf[n].clone())
-                }
-            })
-            .collect()
-    } else {
-        std::iter::once(("elf".to_string(), config.elf.clone()))
-            .chain(
-                config
-                    .extra_elf
-                    .iter()
-                    .enumerate()
-                    .map(|(n, path)| (format!("guest{n}"), path.clone())),
-            )
-            .collect()
-    };
-    let mut channels = Vec::new();
-    for (image, path) in images {
-        let found = swtrace::channels(&path, &symbol)?;
-        if found.is_empty() && explicit {
-            return Err(format!(
-                "{symbol} is not in the symbol table of {}",
-                path.display()
-            ));
-        }
-        channels.extend(
-            found
-                .into_iter()
-                .map(|(name, address)| (image.clone(), name, address)),
-        );
-    }
-    if channels.is_empty() {
-        return Err(format!(
-            "no image has {symbol}: build the images with the trace channel"
-        ));
-    }
-    let result = env.with_ram(|mut memory, _| {
-        let mut found = Vec::new();
-        for (image, name, address) in channels {
-            let drained = swtrace::read(&mut memory, address)
-                .map_err(|error| format!("{image} {name} at 0x{address:08X}: {error}"))?;
-            found.push(swtrace::Found {
-                image,
-                symbol: name,
-                address,
-                drained,
-            });
-        }
-        let (mut text, mut json) = swtrace::report(&found, &symbol);
-        let has_records = found.iter().any(|f| !f.drained.records.is_empty());
-        if let Some(path) = &args.csv {
-            write_swtrace_csv(path, &found, &symbol)?;
-            text.push_str(&format!("\nrecords written to {}", path.display()));
-            json["csv"] = serde_json::Value::String(path.display().to_string());
-        } else if has_records && let Ok(dir) = run_dir(config) {
-            let backup_dir = dir.join("swtrace");
-            let backup_path = backup_dir.join("latest.csv");
-            if std::fs::create_dir_all(&backup_dir).is_ok()
-                && write_swtrace_csv(&backup_path, &found, &symbol).is_ok()
-            {
-                text.push_str(&format!(
-                    "\nsaved backup to {} ('swtrace --from latest' redraws)",
-                    backup_path.display()
-                ));
-                json["saved_csv"] = serde_json::Value::String(backup_path.display().to_string());
-            }
-        }
-        // The records are consumed: a page that cannot be drawn must not
-        // lose the report (or the CSV written above).
-        let mut code = 0;
-        if let Some(html_path) = resolve_swtrace_html(Some(config), args.html.as_deref(), args.open)
-        {
-            let source = format!("{} channel(s) read from the board", found.len());
-            if let Err(error) = swtrace_html(
-                &found, &symbol, &map, &html_path, "swtrace", &source, &mut text, &mut json,
-            ) {
-                text.push_str(&format!("\ntimeline not written: {error}"));
-                json["html_error"] = serde_json::Value::String(error);
-                code = 1;
-            } else if args.open {
-                open_in_browser(&html_path, &mut text);
-            }
-        }
-        Ok(inspect::Outcome { text, json, code })
-    });
-    inspect::emit("swtrace", json, result)
-}
-
-fn write_swtrace_csv(
-    path: &Path,
-    found: &[rustvisor_debug::swtrace::Found],
-    symbol: &str,
-) -> Result<(), String> {
-    let names: Vec<String> = found.iter().map(|f| f.label(symbol)).collect();
-    let records: Vec<_> = found
-        .iter()
-        .enumerate()
-        .flat_map(|(i, f)| f.drained.records.iter().map(move |&r| (i, r)))
-        .collect();
-    std::fs::write(path, rustvisor_debug::swtrace::csv(&records, &names))
-        .map_err(|error| format!("cannot write {}: {error}", path.display()))
-}
-
-fn resolve_swtrace_html(
-    config: Option<&config::Config>,
-    explicit: Option<&Path>,
-    open: bool,
-) -> Option<PathBuf> {
-    if explicit.is_none() && !open {
-        return None;
-    }
-    match explicit {
-        Some(path) if path != Path::new("latest") && !path.as_os_str().is_empty() => {
-            Some(path.to_path_buf())
-        }
-        _ => match config {
-            Some(c) => {
-                let dir = c.run_dir().join("swtrace");
-                let _ = std::fs::create_dir_all(&dir);
-                Some(dir.join("latest.html"))
-            }
-            None => Some(PathBuf::from("swtrace.html")),
-        },
-    }
-}
-
-fn open_in_browser(path: &Path, text: &mut String) {
-    if std::env::var_os("RVDBG_NO_BROWSER").as_deref() == Some(std::ffi::OsStr::new("1")) {
-        return;
-    }
-    #[cfg(target_os = "macos")]
-    let launcher = "open";
-    #[cfg(not(target_os = "macos"))]
-    let launcher = "xdg-open";
-    match std::process::Command::new(launcher)
-        .arg(path)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-    {
-        Ok(_) => text.push_str(&format!("\nopened {} with {launcher}", path.display())),
-        Err(error) => text.push_str(&format!("\ncannot open browser with {launcher}: {error}")),
-    }
-}
-
-/// `rvdbg swtrace --from`: the report (and `--html`) of records a
-/// `--csv` file holds, without a probe.
-fn swtrace_from(
-    config: Option<&config::Config>,
-    json: bool,
-    args: SwtraceArgs,
-) -> Result<u8, String> {
-    use rustvisor_debug::swtrace;
-    let raw_path = args.from.as_ref().expect("--from");
-    let path = if raw_path == Path::new("latest") && !raw_path.is_file() {
-        let Some(c) = config else {
-            return Err("cannot find 'latest': pass a CSV path or run inside a project".into());
-        };
-        c.run_dir().join("swtrace/latest.csv")
-    } else {
-        raw_path.clone()
-    };
-    let symbol = args.symbol.unwrap_or_else(|| swtrace::SYMBOL.to_string());
-    let map = swtrace_map(config, &args.map)?;
-    let result = (|| {
-        let text = std::fs::read_to_string(&path)
-            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-        let found = swtrace::from_csv(&text, &symbol)
-            .map_err(|error| format!("{}: {error}", path.display()))?;
-        let (mut text, mut json) = swtrace::report(&found, &symbol);
-        text = format!(
-            "from {} (no channel addresses or FDX drop markers in a CSV)\n{text}",
-            path.display()
-        );
-        json["from"] = serde_json::Value::String(path.display().to_string());
-        if let Some(html_path) = resolve_swtrace_html(config, args.html.as_deref(), args.open) {
-            let name = path
-                .file_stem()
-                .map_or("swtrace".into(), |stem| stem.to_string_lossy().into_owned());
-            let source = path
-                .file_name()
-                .map_or(String::new(), |name| name.to_string_lossy().into_owned());
-            swtrace_html(
-                &found, &symbol, &map, &html_path, &name, &source, &mut text, &mut json,
-            )?;
-            if args.open {
-                open_in_browser(&html_path, &mut text);
-            }
-        }
-        Ok(inspect::Outcome {
-            text,
-            json,
-            code: 0,
-        })
-    })();
-    inspect::emit("swtrace", json, result)
-}
-
-/// `swtrace.map` with the `--map` items on top.
-fn swtrace_map(
-    config: Option<&config::Config>,
-    items: &[String],
-) -> Result<rustvisor_debug::timeline::Map, String> {
-    let extra = rustvisor_debug::timeline::Map::parse(items.iter().map(String::as_str))
-        .map_err(|error| format!("--map {error}"))?;
-    Ok(config
-        .map(|config| config.swtrace_map.clone())
-        .unwrap_or_default()
-        .merged(&extra))
-}
-
-/// Writes the timeline page of `found` to `path` and says so.
-#[allow(clippy::too_many_arguments)]
-fn swtrace_html(
-    found: &[rustvisor_debug::swtrace::Found],
-    symbol: &str,
-    map: &rustvisor_debug::timeline::Map,
-    path: &Path,
-    name: &str,
-    source: &str,
-    text: &mut String,
-    json: &mut serde_json::Value,
-) -> Result<(), String> {
-    use rustvisor_debug::timeline;
-    let texts = timeline::Texts {
-        name: name.to_string(),
-        source: source.to_string(),
-    };
-    let doc =
-        timeline::data(found, symbol, map, &texts).map_err(|error| format!("--html: {error}"))?;
-    std::fs::write(path, timeline::page(&doc))
-        .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
-    text.push_str(&format!("\ntimeline written to {}", path.display()));
-    if map.is_empty() {
-        text.push_str(" (no swtrace.map: one panel per channel)");
-    }
-    json["html"] = serde_json::Value::String(path.display().to_string());
-    Ok(())
 }
 
 fn configured_images(config: &Config) -> Vec<(String, &Path)> {
@@ -2398,24 +2083,6 @@ mod tests {
     }
 
     #[test]
-    fn swtrace_accepts_named_guests_and_optional_html_path() {
-        let cli = Cli::try_parse_from(["rvdbg", "swtrace", "--guest", "guest0", "--open"]).unwrap();
-        let Commands::Swtrace(args) = cli.command.unwrap() else {
-            panic!("expected swtrace");
-        };
-        assert_eq!(args.guest, ["guest0"]);
-        assert!(args.open);
-        assert_eq!(args.html, None);
-
-        let cli = Cli::try_parse_from(["rvdbg", "swtrace", "--html", "--json"]).unwrap();
-        assert!(cli.json);
-        let Commands::Swtrace(args) = cli.command.unwrap() else {
-            panic!("expected swtrace");
-        };
-        assert_eq!(args.html, Some(PathBuf::from("latest")));
-    }
-
-    #[test]
     fn resolve_mem_location_prefixes_ad_for_resolved_addresses() {
         let config = config::Config {
             file: PathBuf::from("rvdbg.toml"),
@@ -2426,7 +2093,6 @@ mod tests {
             images_from: config::ImagesFrom::Config,
             backend: None,
             fdx_symbol: "RUSTVISOR_FDX".into(),
-            swtrace_map: rustvisor_debug::timeline::Map::default(),
             trace32: toml::Table::new(),
             openocd: None,
         };

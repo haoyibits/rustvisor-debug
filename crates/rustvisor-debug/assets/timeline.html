@@ -6,7 +6,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Roboto+Mono:wght@500;700&display=swap">
 <style>
-/* Template: timeline.py fills #timeline-data; without it the page fetches ?data=FILE (default timeline.json).
+/* Template: a tool fills #timeline-data (docs/timeline-format.md); without it the page fetches ?data=FILE (default timeline.json).
    Rows by exception level: EL1 (what the guest runs: code, ISR, IPC write/read) on top, EL2 (by exit reason) below,
    Pending (interrupt raised, EL2 not yet entered) under it when recorded. Style follows haoyichen.com: cream page, navy
    outlines; orange for ISR and selection only; ochre only for small labels. */
@@ -193,7 +193,7 @@ function fmt(ns) {
 function median(a) { if (!a.length) return NaN; const s = [...a].sort((x, y) => x - y); return s[Math.floor((s.length - 1) / 2)]; }
 const sum = a => a.reduce((s, x) => s + x, 0);
 
-// ---------------- data (format rustvisor-timeline/3, see README.md) ----------------
+// ---------------- data (format rustvisor-timeline/3, see docs/timeline-format.md) ----------------
 const FORMAT = "rustvisor-timeline/3";
 const ROWNAME = { el1: "EL1", el2: "EL2", pend: "PENDING" };
 const VIA = { hvc: "HVC", IRQ: "IRQ", SGI: "SGI request", notice: "notice" };

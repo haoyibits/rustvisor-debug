@@ -415,7 +415,6 @@ const RVDBG_ONLY_WORDS: &[&str] = &[
     "verify",
     "cores",
     "images",
-    "swtrace",
     "ram",
     "mem",
     "reg",

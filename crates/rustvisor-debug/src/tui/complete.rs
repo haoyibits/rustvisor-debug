@@ -472,24 +472,7 @@ pub(super) fn command_tab_candidates(
                 add_space: false,
             })
             .collect(),
-        "swtrace" if prev == "--from" => {
-            let mut items = Vec::new();
-            if "latest".starts_with(word) {
-                items.push(Candidate {
-                    insert: "latest".into(),
-                    label: "latest".into(),
-                    detail: "Auto-saved .rvdbg/swtrace/latest.csv".into(),
-                    unavailable: None,
-                    run_on_enter: false,
-                    replace_start: word_start,
-                    replace_end: abs_cursor,
-                    add_space: true,
-                });
-            }
-            items.extend(path_candidates(word, word_start, abs_cursor, cwd, false));
-            items
-        }
-        "fdx" | "swtrace" if prev == "--guest" => effective_links
+        "fdx" if prev == "--guest" => effective_links
             .into_iter()
             .chain(["0..2".into(), "guests".into(), "all".into()])
             .filter(|name| name.starts_with(word))
@@ -1240,10 +1223,10 @@ mod tests {
         let specs = build_specs(Some(Backend::Trace32));
         let syms = SymbolCache::default();
 
-        // Post-space on `swtrace ` immediately surfaces unused `--flags`.
-        let sw = command_tab_candidates(
-            "swtrace ",
-            8,
+        // Post-space on `fdx ` immediately surfaces unused `--flags`.
+        let fdx = command_tab_candidates(
+            "fdx ",
+            4,
             &specs,
             &syms,
             &[],
@@ -1252,22 +1235,8 @@ mod tests {
             Path::new("."),
             Path::new("."),
         );
-        let sw_labels: Vec<&str> = sw.iter().map(|c| c.insert.as_str()).collect();
-        assert!(sw_labels.contains(&"--html") && sw_labels.contains(&"--from"));
-
-        // `swtrace --from ` suggests `latest`.
-        let from = command_tab_candidates(
-            "swtrace --from ",
-            15,
-            &specs,
-            &syms,
-            &[],
-            &[],
-            6,
-            Path::new("."),
-            Path::new("."),
-        );
-        assert_eq!(from[0].insert, "latest");
+        let fdx_labels: Vec<&str> = fdx.iter().map(|c| c.insert.as_str()).collect();
+        assert!(fdx_labels.contains(&"--all") && fdx_labels.contains(&"--send"));
 
         // `reg ` suggests R52 / EL2 registers.
         let regs = command_tab_candidates(

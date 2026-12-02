@@ -85,14 +85,7 @@ const GROUPS: &[(&str, &[(&str, Need)])] = &[
         "program",
         &[("flash", Need::Probe), ("load", Need::Trace32)],
     ),
-    (
-        "terminal",
-        &[
-            ("rtt", Need::Probe),
-            ("fdx", Need::Probe),
-            ("swtrace", Need::Probe),
-        ],
-    ),
+    ("terminal", &[("rtt", Need::Probe), ("fdx", Need::Probe)]),
     (
         "project",
         &[
@@ -1261,7 +1254,6 @@ const SHARES_POWERVIEW: &[&str] = &[
     "cores",
     "images",
     "fdx",
-    "swtrace",
 ];
 
 /// A usage error the way a session shows it: clap's message, with the

@@ -103,7 +103,6 @@ rvdbg vscode                 # 或：rvdbg rustrover（TRACE32）
 | `clock` | 带频率的时钟树 | 还有 `--html` | 支持 |
 | `rtt` | 通道 0 上的 SEGGER RTT 终端 | 支持 | 经 MEM-AP，核照常运行 |
 | `fdx` | 镜像的 FDX 链接：一行一个包，或用 `--send`/`--expect`、`--close`；`--all` 在一个终端里用所有镜像的链接 | 经 `AD:`，核照常运行 | 经 MEM-AP，核照常运行 |
-| `swtrace` | 软件 trace 记录（`RUSTVISOR_TRACE`）：读空、配对 IPC 延迟、自动备份 `.rvdbg/swtrace/latest.csv`，可加 `--csv`、`--html [文件]`、`--open`；`--from [CSV\|latest]` 不需要探头 | 经 `AD:`，核照常运行 | 经 MEM-AP，核照常运行 |
 | `reset`、`restart` | 复位并停在复位向量，关闭每个镜像的 FDX 链接（`--keep-links` 保留）；`reset --go` / `restart` 紧接着恢复运行 | 支持 | `reset halt` |
 | `attach` | 连上目标但不复位 | `SYStem.Mode Attach` | 支持 |
 | `run-until <符号\|地址>` | 让停着的核运行到某个符号或地址 | 片上断点 | 硬件断点 |
@@ -164,7 +163,6 @@ rvdbg [openocd halted]> quit
 | `[clock]` | 只有板子知道的频率，给 `clock` 和检查文件用：`XOSC = "40MHz"` |
 | `[rtt]` | `symbol`、`control_block_address`、`poll_interval` |
 | `[fdx]` | `symbol`：镜像里 FDX 链接的符号（默认 `RUSTVISOR_FDX`） |
-| `[swtrace]` | `map`：每个 trace 通道属于哪个 VM，供 `swtrace --html` 用（`{ C0C0 = "VM1", guest0 = "VM1:C0C0" }`） |
 | `[trace32]` | `sys`、`host`、`executable`、`binary`、`config`、`debug_adapter`、`rcl_port`、`dap_port`、`dap_backend_port`、`dap_backend_timeout`、`operation_timeout` |
 | `[trace32.target]` | `cpu`、`cores`、`mem_access`、`jtag_clock`、`dual_port` |
 | `[trace32.flash]` | `chip` 或 `script`（见下文）、`args` |
@@ -340,21 +338,6 @@ rvdbg fdx --send "boot single" --expect "ok boot" --json
 交互模式下，目标发来的包一行一个打印出来，直到按 Ctrl-C（在终端里是 `< <包>`，要发的行在 `> ` 提示符后输入）；目标复位后重新打开链接，会自动跟上。`--close` 把链接标成关闭，在板子保持复位时用：RAM 里会一直留着上一次运行打开的链接，直到镜像重新打开它。用 `--send` 时按顺序发出这些包，然后依次等待每个 `--expect` 的包（每个最多等 `--timeout` 秒，默认 10）；有一个没等到就以退出码 3 结束。链接地址从 ELF 的符号表里查（`--symbol`、`fdx.symbol`），也可以用 `--address` 直接给。同一条链接同一时间只能有一个程序在用：`rvdbg fdx` 不要和板级 runner 或 PowerView 自己的 `FDX.*` 窗口同时用。
 
 在终端里，提示符是链接名（`el2> `、`guest0> `）。链接还没打开时，输入的行会被拒绝，几秒后说明原因：哪些链接已经打开、哪个核有 stop record。镜像还没读走的包会提示出来；`:last` 显示最近收到的包（存在 `.rvdbg/fdx-history`），`:help` 列出本地命令，`::text` 发送 `:text`。`reset` 会清空这份历史。
-
-### 软件 trace
-
-rustvisor-sdk 的 `rustvisor-swtrace` 把 16 字节的记录（格式见它的 `debug/swtrace/FORMAT.md`）写进每个写入方自己的 FDX 通道：Guest 里是 `RUSTVISOR_TRACE`，其余的叫 `RUSTVISOR_TRACE_<后缀>`（每个核一个）。`rvdbg swtrace` 把 ELF 和额外镜像里所有这样的通道读空（或者只读 `--guest n`，可重复），统计记录数和丢失（`DROPPED` 记录、FDX 丢包标记），把每条 `IPC_SEND` 和另一个镜像里方向、序号相同的 `IPC_RECV` 配对，按方向打印单程延迟（条数、最小、中位数、p90、p99、最大、平均，单位 ns）；EL2 的通道（`EL2_ENTRY`/`EL2_EXIT` 记录）按进入的种类（hvc、irq、sgi、notice）给出每次在 EL2 停留的时间。`--csv 文件` 另外把所有记录按时间合并写出。读取会消耗记录：再运行一次 `swtrace` 只能看到之后新来的。关闭的通道显示为"未开 trace"。只有每个核的 CNTVOFF 相同时（SR6P6 上都是 0），各通道的时间才在同一条轴上。
-
-`--html 文件` 另外把记录画成 VM 状态时间线：一个自包含的页面（不联网），每个 VM 一个面板，EL1 和 EL2 各一行（EL2 块来自 `EL2_ENTRY`/`EL2_EXIT` 配对，按进入 EL2 的方式区分），IPC 消息从发送方连到接收方，每个面板有统计；点击块或连线看详情。时间是从第一条记录起算的纳秒（频率来自 `START`，只有通道的第一次读取里有它）。所有通道都没有记录、超过 10 ms 的一段（比如等手工输入命令）在时间轴和整次运行的总览上折叠成一个窄的断开标记，标出长度；阈值（或关掉折叠）在 Options 里调。记录里没有哪个核跑哪个 VM、哪个镜像在哪个核上：由 rvdbg.toml 的 `[swtrace] map`（或可重复的 `--map KEY=VM[:CORE]`，优先于配置）给出，`C0C0 = "VM1"` 对应 EL2 通道 `RUSTVISOR_TRACE_C0C0`，`guest0 = "VM1:C0C0"` 对应镜像的通道；没有它时每个通道各自一个面板。`--from 文件` 从 `--csv` 写出的文件读记录而不读板子，所以以前的运行不接探头也能再画（rvdbg.toml 只用来取 map）。页面的数据格式 `rustvisor-timeline/3` 见 [docs/timeline-format.md](docs/timeline-format.md)。
-
-```sh
-rvdbg swtrace --json
-rvdbg swtrace --guest guest0 --guest 1 --csv trace.csv
-rvdbg swtrace --html --open
-rvdbg swtrace --from latest --open --map C0C0=VM1 --map guest0=VM1:C0C0
-```
-
-从板子读出记录且未显式传 `--csv` 时，会自动备份一份原始 CSV 到 `.rvdbg/swtrace/latest.csv`，之后可用 `rvdbg swtrace --from latest` 重绘。`--html` 省略文件名时写到 `.rvdbg/swtrace/latest.html`，`--open` 会直接用系统浏览器打开。
 
 ## 查看目标
 
@@ -543,7 +526,7 @@ claude mcp add-json -s user t32mcp '{"type":"stdio","command":"/path/to/t32mcp",
 }
 ```
 
-`check` 用的是**完整**命令行，而不是 `:*` 前缀：前缀规则也会放行 `check … --halt`，而它会停核。其余命令（`flash`、`load`、`open`、`rtt`、`fdx`、`swtrace`（读取会消耗记录）、`ram`（它能写内存）、`attach`、`reset`、`down`、`halt`、`go`、`run-until`、`do`、`cmd`、`check --halt`）仍然要询问。要让这些规则匹配上，命令要在项目里运行（命令前面不要加 `--config` 或 `--backend`），`--json` 放在命令参数后面。
+`check` 用的是**完整**命令行，而不是 `:*` 前缀：前缀规则也会放行 `check … --halt`，而它会停核。其余命令（`flash`、`load`、`open`、`rtt`、`fdx`、`ram`（它能写内存）、`attach`、`reset`、`down`、`halt`、`go`、`run-until`、`do`、`cmd`、`check --halt`）仍然要询问。要让这些规则匹配上，命令要在项目里运行（命令前面不要加 `--config` 或 `--backend`），`--json` 放在命令参数后面。
 
 ## 排障
 

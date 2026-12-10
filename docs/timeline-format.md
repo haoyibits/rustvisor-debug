@@ -42,6 +42,7 @@ template for other tools, such as an ETM/ETR exporter (rustvisor-sdk
   |---|---|---|---|
   | `el1` | `app` (guest code) | | green |
   | `el1` | `isr` | `name`, `msg`, `parts` (spans inside it, `[start, end, kind]`, e.g. the `ipc-read` of the ISR that receives) | orange; parts as a thin outlined bar inside |
+  | `el1` | `call` (a recorded function that is neither an ISR nor IPC, such as a driver call) | `name` (its label), `msg` | slate; labelled by `name` |
   | `el1` | `ipc-write` (guest-ipc send) / `ipc-read` (the receiving ISR: IAR, recv until empty, EOI) | `msg` | teal, filled / outlined; labelled IPC write / IPC read |
   | `el2` | how EL2 was entered: `hvc`, `IRQ` (physical interrupt), `SGI` (the guest wrote ICC_SGI1R, trapped), `notice` (FIQ from another core's EL2) | `op` (what EL2 does: `notify send`, `notice → inject`, `inject IRQ`; the block's label), `vec` (entry vector), `detail` (hvc: `r0`), `sent` (when EL2 wrote the notice carrier; drawn as a tick, links start there), `msg` | entered via HVC steel blue, else navy |
   | `unknown` | empty (before the ring's START) | | hatched |
@@ -59,7 +60,8 @@ template for other tools, such as an ETM/ETR exporter (rustvisor-sdk
   EL2 (interrupts masked: the interrupt waited for that eret); it is solid on the link and striped
   in the Pending row.
 - `msgs`: `[direction, sequence, from VM, to VM, IPC_SEND time, IPC_RECV time]`, one per paired
-  message. Every segment and pending interval with `msg` = i belongs to message i: clicking any of
+  message. Every segment and pending interval with `msg` = i belongs to message i (an `el1` piece with `cont: true`, the rest of a call that EL2 interrupted, is highlighted with it but
+  the links pass over it): clicking any of
   them highlights the whole chain and lists its stages (an EL2 block with `sent` as entry → carrier
   written and carrier written → exit, an ISR with its parts, a pending interval with its waiting
   part). Without such blocks the two records are markers on the EL1 row.

@@ -211,7 +211,7 @@ function prepare(doc) {
         const x = g[4] || {}, lv = g[2];
         if (lv === "el2") reasons.add(g[3]); else kinds.add(lv === "unknown" ? "unknown" : g[3]);
         const parts = (x.parts || []).map(p => { kinds.add(p[2]); return { s: p[0], e: p[1], kind: p[2] }; });
-        return { s: g[0], e: g[1], lv, kind: g[3] || "", vec: x.vec, detail: x.detail || "", name: x.name || "", op: x.op || "", sent: x.sent, parts, msg: x.msg, id: u.vm + ":" + i, u: u.vm, row: lv === "el2" ? "el2" : "el1" };
+        return { s: g[0], e: g[1], lv, kind: g[3] || "", vec: x.vec, detail: x.detail || "", name: x.name || "", op: x.op || "", sent: x.sent, parts, msg: x.msg, cont: !!x.cont, id: u.vm + ":" + i, u: u.vm, row: lv === "el2" ? "el2" : "el1" };
       });
       u.pend = (u.pending || []).map((h, i) => { hasPend = true; const x = h[3] || {}; return { s: h[0], e: h[1], lv: "pend", kind: h[2], msg: x.msg, id: u.vm + ":p" + i, u: u.vm, row: "pend" }; });
       // the part of a pending interval this core spent in EL2 (interrupts masked): the carrier waited for its eret
@@ -337,6 +337,7 @@ function itemColor(g) {
   if (g.lv === "el2") return g.kind === "hvc" ? C["el2-hvc"] : C.el2;
   if (g.lv === "pend") return C.hw;
   if (g.kind === "isr") return C.isr;
+  if (g.kind === "call") return C.hw;
   if (g.kind.startsWith("ipc")) return C.ipc;
   return C.el1;
 }
@@ -348,6 +349,7 @@ function itemLabel(g) {
   if (g.lv === "pend") return g.kind;
   if (g.lv === "unknown") return "no records";
   if (g.kind === "isr") return g.name || "ISR";
+  if (g.kind === "call") return g.name || "call";
   if (g.kind === "ipc-write") return "IPC write";
   if (g.kind === "ipc-read") return "IPC read";
   return S.mode === "core" ? g.u : "";
@@ -357,6 +359,7 @@ function itemName(g) {
   if (g.lv === "pend") return `Pending · ${g.kind}`;
   if (g.lv === "unknown") return "No records";
   if (g.kind === "isr") return `EL1 · ISR${g.name ? " " + g.name : ""}`;
+  if (g.kind === "call") return `EL1 · ${g.name || "traced function"}`;
   if (g.kind === "ipc-write") return "EL1 · IPC write (shared memory)";
   if (g.kind === "ipc-read") return "EL1 · IPC read (its ISR: IAR, read shared memory, EOI)";
   return "EL1 · code";
@@ -589,7 +592,7 @@ function renderMain() {
       const ch = r.chain[m.id];
       const waits = [];
       if (ch) {
-        const items = ch.filter(g => rowIdx[g.row] !== undefined);
+        const items = ch.filter(g => rowIdx[g.row] !== undefined && !g.cont);   // a continuation piece is highlighted, not linked
         for (let i = 1; i < items.length; i++) {
           const a = items[i - 1], b = items[i];
           if (a.u === b.u) continue;
@@ -708,7 +711,7 @@ function renderCards() {
     const rows = document.createElement("div"); rows.className = "rows";
     let html = "";
     if (hasStates) {
-      let app = 0, none = 0; const isr = [], ipc = [], el2 = {};
+      let app = 0, none = 0; const isr = [], ipc = [], call = [], el2 = {};
       for (const g of u.segs) {
         const ga = Math.max(g.s, S.a), gb = Math.min(g.e, S.b);
         const d = gb > ga ? gb - ga - (fw ? folded(r, ga, gb) : 0) : 0; if (!d) continue;
@@ -716,17 +719,19 @@ function renderCards() {
         if (g.lv === "unknown") none += d;
         else if (g.lv === "el2") (el2[g.kind] = el2[g.kind] || []).push(x);
         else if (g.kind === "isr") isr.push(x);
+        else if (g.kind === "call") call.push(x);
         else if (g.kind.startsWith("ipc")) ipc.push(x);
         else app += d;
       }
       const D = xs => sum(xs.map(x => x.d)), el2All = Object.values(el2).flat(), hvc = el2.hvc || [];
-      const rec = app + D(isr) + D(ipc) + D(el2All);
+      const rec = app + D(isr) + D(ipc) + D(call) + D(el2All);
       const share = rec ? 100 * D(el2All) / rec : 0;
-      card.appendChild(donut([{ v: app, c: C.el1 }, { v: D(isr), c: C.isr }, { v: D(ipc), c: C.ipc }, { v: D(el2All) - D(hvc), c: C.el2 }, { v: D(hvc), c: C["el2-hvc"] }],
+      card.appendChild(donut([{ v: app, c: C.el1 }, { v: D(isr), c: C.isr }, { v: D(ipc), c: C.ipc }, { v: D(call), c: C.hw }, { v: D(el2All) - D(hvc), c: C.el2 }, { v: D(hvc), c: C["el2-hvc"] }],
         rec || 1, hasEl2 ? `EL2 ${share && share < 1 ? share.toFixed(2) : share.toFixed(1)}%` : `EL1 code`));
       html += line(sw("--el1"), "EL1 code", pct(app, rec, 2));
       if (hasIsr) html += line(sw("--isr"), `EL1 ISR: ${isr.length}×, median ${med(isr.map(x => x.full))}`, pct(D(isr), rec, 3));
       if (r.spans) html += line(sw("--ipc"), `EL1 IPC write / read: ${ipc.length}×`, pct(D(ipc), rec, 3));
+      if (r.kinds.has("call")) html += line(sw("--hw"), `EL1 traced functions: ${call.length}×`, pct(D(call), rec, 3));
       for (const k of r.reasons) {
         const xs = el2[k] || [];
         html += line(sw(k === "hvc" ? "--el2-hvc" : "--el2"), `EL2 via ${esc(VIA[k] || k)}: ${xs.length}×, median ${med(xs.map(x => x.full))}`, pct(D(xs), rec, 3));
@@ -803,7 +808,7 @@ function renderDetails() {
   }
   pop.hidden = false;
 }
-const swOf = g => sw(g.lv === "pend" ? "--hw" : g.lv === "el2" ? (g.kind === "hvc" ? "--el2-hvc" : "--el2") : g.kind === "isr" ? "--isr" : g.kind === "app" ? "--el1" : "--ipc", outlined(g) ? "outline" : g.lv === "pend" ? "thin" : "");
+const swOf = g => sw(g.lv === "pend" ? "--hw" : g.lv === "el2" ? (g.kind === "hvc" ? "--el2-hvc" : "--el2") : g.kind === "isr" ? "--isr" : g.kind === "call" ? "--hw" : g.kind === "app" ? "--el1" : "--ipc", outlined(g) ? "outline" : g.lv === "pend" ? "thin" : "");
 const BOUNDARY = () => DOC.boundary || `Block edges are where the records were taken, a little inside the real transitions: the exception entry and entry stub before an EL2 block, and the exit record, exit stub and eret after it, are drawn as EL1 and not measured separately${DOC.resolution_ns ? `. The counter moves in ${DOC.resolution_ns} ns steps` : ""}.`;
 let boundaryOpen = false;
 function keepNote() { const d = $("#bnote"); if (d) d.addEventListener("toggle", () => { boundaryOpen = d.open; }); }
@@ -922,6 +927,7 @@ function renderChips() {
     .concat(r.kinds.has("isr") ? [[sw("--isr"), "EL1 ISR"]] : [])
     .concat(r.kinds.has("ipc-write") ? [[sw("--ipc"), "EL1 IPC write"]] : [])
     .concat(r.kinds.has("ipc-read") ? [[sw("--ipc", "outline"), "EL1 IPC read"]] : [])
+    .concat(r.kinds.has("call") ? [[sw("--hw"), "EL1 traced function"]] : [])
     .concat(!r.spans && r.msgs.length ? [[sw("--ipc"), "IPC_SEND"], [sw("--ipc", "outline"), "IPC_RECV"]] : [])
     .concat(other.length ? [[sw("--el2"), "EL2 entered via " + other.join(" / ")]] : [])
     .concat(r.reasons.includes("hvc") ? [[sw("--el2-hvc"), "EL2 entered via HVC"]] : [])

@@ -114,6 +114,6 @@ rvdbg cmd 'Break.Set my_function /Program /Onchip'
 rvdbg do scripts/trace_setup.cmm
 ```
 
-`eval` evaluates expressions, `cmd` executes PRACTICE commands and `do` runs a script and waits. Scripts stopped by errors are cleaned up and reported; dialogs and `STOP` remain for the operator. Effects depend on content and may include register writes, reset and flashing.
+`eval` evaluates expressions, `cmd` executes PRACTICE commands and `do` runs a script and waits (`cmd 'DO …'` returns as soon as the script starts). `do` passes the script's arguments to `DO` as they are written; a script that reads strings with `PARAMETERS` needs them in double quotes: `do setup.cmm "/path/a.elf"` in the session, `rvdbg do setup.cmm '"/path/a.elf"'` from a shell. Scripts stopped by errors are cleaned up and reported; dialogs and `STOP` remain for the operator. Effects depend on content and may include register writes, reset and flashing.
 
 See [inspection](inspection.md) for trace setup/export and [troubleshooting](troubleshooting.md) for missing sources, ports and busy scripts.

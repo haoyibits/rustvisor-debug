@@ -114,6 +114,6 @@ rvdbg cmd 'Break.Set my_function /Program /Onchip'
 rvdbg do scripts/trace_setup.cmm
 ```
 
-`eval` 求值，`cmd` 执行 PRACTICE 命令，`do` 运行脚本并等待结束。脚本出错停止时工具会收尾并报告；脚本停在对话框或 `STOP` 时留给操作者处理。命令或脚本能做什么取决于内容，包括改变寄存器、复位和烧录。
+`eval` 求值，`cmd` 执行 PRACTICE 命令，`do` 运行脚本并等待结束（`cmd 'DO …'` 在脚本一开始运行就返回）。`do` 把脚本参数照写的样子交给 `DO`；用 `PARAMETERS` 读字符串的脚本要求参数带双引号：会话里写 `do setup.cmm "/path/a.elf"`，在 shell 里写 `rvdbg do setup.cmm '"/path/a.elf"'`。脚本出错停止时工具会收尾并报告；脚本停在对话框或 `STOP` 时留给操作者处理。命令或脚本能做什么取决于内容，包括改变寄存器、复位和烧录。
 
 Trace 的配置和导出见[查看目标](inspection.md)；IDE 无源码、端口或脚本繁忙问题见[排障](troubleshooting.md)。

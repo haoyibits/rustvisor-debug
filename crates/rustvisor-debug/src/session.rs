@@ -241,7 +241,8 @@ pub(crate) fn menu_commands(backend: Option<Backend>) -> Vec<MenuCommand> {
 
 /// Split a line like a shell does (quotes, backslashes), except that `eval`
 /// and `cmd` keep the rest of the line verbatim (PRACTICE text keeps its
-/// quotes). A leading `rvdbg` is dropped.
+/// quotes), and that `do` keeps the double quotes of its script's
+/// arguments ([`do_words`]). A leading `rvdbg` is dropped.
 pub fn split_line(line: &str) -> Result<Vec<String>, String> {
     let mut trimmed = line.trim();
     if let Some(rest) = trimmed.strip_prefix("rvdbg") {
@@ -272,12 +273,58 @@ pub fn split_line(line: &str) -> Result<Vec<String>, String> {
         }
         return Ok(args);
     }
+    if first == "do" {
+        return do_words(trimmed);
+    }
     shell_words(trimmed)
+}
+
+/// `do`'s options that take the next word as their value.
+const DO_VALUE_OPTIONS: [&str; 4] = ["--timeout", "--config", "--backend", "--images"];
+
+/// The words of a `do` line: the options and the script as a shell splits
+/// them, then the script's arguments as PRACTICE reads them. A `"…"`
+/// argument keeps its double quotes, so that a script reading it with
+/// `PARAMETERS`, which takes only string literals, gets one; `'…'` still
+/// only groups, so `'"a b"'` is `"a b"` too, and a bare word is unchanged.
+/// rvdbg passes the arguments to `DO` as they come.
+fn do_words(text: &str) -> Result<Vec<String>, String> {
+    let shell = shell_words(text)?;
+    let practice = split_words(text, true)?;
+    debug_assert_eq!(shell.len(), practice.len());
+    let mut words = Vec::with_capacity(shell.len());
+    let mut i = 0;
+    while i < shell.len() {
+        let word = &shell[i];
+        words.push(word.clone());
+        i += 1;
+        if i == 1 {
+            continue; // `do`
+        }
+        if DO_VALUE_OPTIONS.contains(&word.as_str()) {
+            if let Some(value) = shell.get(i) {
+                words.push(value.clone());
+                i += 1;
+            }
+        } else if !word.starts_with("--") {
+            // The script: everything after it is its arguments.
+            words.extend(practice[i..].iter().cloned());
+            break;
+        }
+    }
+    Ok(words)
 }
 
 /// POSIX-shell-like words: whitespace separates, '…' is literal, "…" allows
 /// \" and \\, a backslash outside quotes escapes the next character.
 fn shell_words(text: &str) -> Result<Vec<String>, String> {
+    split_words(text, false)
+}
+
+/// [`shell_words`], keeping the double quotes of a `"…"` in the word when
+/// `keep_double_quotes` is set. The words fall at the same places either
+/// way.
+fn split_words(text: &str, keep_double_quotes: bool) -> Result<Vec<String>, String> {
     let mut words = Vec::new();
     let mut word = String::new();
     let mut in_word = false;
@@ -302,9 +349,17 @@ fn shell_words(text: &str) -> Result<Vec<String>, String> {
             }
             '"' => {
                 in_word = true;
+                if keep_double_quotes {
+                    word.push('"');
+                }
                 loop {
                     match chars.next() {
-                        Some('"') => break,
+                        Some('"') => {
+                            if keep_double_quotes {
+                                word.push('"');
+                            }
+                            break;
+                        }
                         Some('\\') => match chars.next() {
                             Some(c @ ('"' | '\\')) => word.push(c),
                             Some(c) => {
@@ -1449,6 +1504,38 @@ mod tests {
         );
         assert!(split_line("mem 'open").is_err());
         assert!(split_line("").unwrap().is_empty());
+    }
+
+    #[test]
+    fn do_keeps_the_double_quotes_of_the_script_arguments() {
+        // PARAMETERS takes only string literals: "…" must reach DO.
+        assert_eq!(
+            split_line("do setup.cmm \"/a/hyp\" \"/a b/guest0.elf\"").unwrap(),
+            ["do", "setup.cmm", "\"/a/hyp\"", "\"/a b/guest0.elf\""]
+        );
+        // The board runner's form, '"…"', gives the same.
+        assert_eq!(
+            split_line("do setup.cmm '\"/a/hyp\"'").unwrap(),
+            ["do", "setup.cmm", "\"/a/hyp\""]
+        );
+        // Bare words, and the options and the script, as before.
+        assert_eq!(
+            split_line("rvdbg do --timeout 30 \"my dir/x.cmm\" PREPAREONLY 0x10").unwrap(),
+            [
+                "do",
+                "--timeout",
+                "30",
+                "my dir/x.cmm",
+                "PREPAREONLY",
+                "0x10"
+            ]
+        );
+        assert_eq!(
+            split_line("do --json x.cmm \"a\"").unwrap(),
+            ["do", "--json", "x.cmm", "\"a\""]
+        );
+        assert_eq!(split_line("do x.cmm").unwrap(), ["do", "x.cmm"]);
+        assert!(split_line("do x.cmm \"open").is_err());
     }
 
     #[test]

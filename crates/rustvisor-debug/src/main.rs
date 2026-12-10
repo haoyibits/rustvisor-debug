@@ -249,7 +249,9 @@ enum Commands {
         timeout: Option<u64>,
         /// The script: a path relative to the current directory, or "~~/..." in TRACE32
         script: String,
-        /// Arguments for the script
+        /// Arguments for the script, passed to DO as given: a string for
+        /// PARAMETERS keeps its double quotes ("..." in the session,
+        /// '"..."' from a shell, which removes the outer quotes)
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, num_args = 0..)]
         arguments: Vec<String>,
     },

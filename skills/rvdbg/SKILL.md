@@ -1,14 +1,16 @@
 ---
 name: rvdbg
-description: Use this skill in a project that has an rvdbg.toml (rustvisor), or when the user wants to flash, debug or inspect the rustvisor board through TRACE32 or StellarLINK, e.g. flash the images, read SEGGER RTT output, talk to an image over its FDX link, decode an AArch32 Hyp fault, read memory or registers, run a check file, compute the clock tree, compare target memory with the ELF, reset the board or run to a symbol. rvdbg picks the backend from the connected probe. With TRACE32, generic interactive debugging (step, breakpoints, source, stack, locals) goes through t32mcp and lauterbach-trace32-debug-basic instead.
+description: Use this skill in a rustvisor project (zero-config on SR6P6, or with an optional rvdbg.toml), or when the user wants to flash, debug or inspect the rustvisor board through TRACE32 or StellarLINK, e.g. discover or flash image bundles, read SEGGER RTT output, talk to an image over its FDX link, decode an AArch32 Hyp fault, read memory or registers, run a check file, compute the clock tree, compare target memory with the ELF, reset the board or run to a symbol. rvdbg picks the backend from the connected probe. With TRACE32, generic interactive debugging (step, breakpoints, source, stack, locals) goes through t32mcp and lauterbach-trace32-debug-basic instead.
 metadata:
   version: "{version}"
 ---
 
 # rvdbg
 
-rvdbg is the user's debug front end for rustvisor. It reads `rvdbg.toml`
-(found upwards from the current directory) and runs each command on the
+rvdbg is the user's debug front end for rustvisor. On SR6P6 it needs no
+`rvdbg.toml` (built-in SR6P6 defaults + automatic image bundle discovery from
+`deployment*.toml` and `target/`; an `rvdbg.toml` upwards from the current
+directory is only needed for custom overrides) and runs each command on the
 probe that is connected:
 
 - TRACE32 (a Lauterbach probe, or PowerView already running) through the
@@ -25,13 +27,14 @@ asks for, despite t32mcp's advice not to drive the debugger by other means.
 | Task | Command |
 |---|---|
 | Configuration, images, the probe found, the backend chosen | `rvdbg config` |
-| Program the flash with the images | `rvdbg flash` |
-| Load symbols without flashing (TRACE32) | `rvdbg load` |
+| List all flashable image bundles (`deployment*.toml`, `target/`) | `rvdbg images --list --json` |
+| Program the flash with a bundle (or explicit ELFs) | `rvdbg --images <name\|dir\|latest> flash` (or `--elf <el2> --extra <guest>...`) |
+| Load symbols without flashing (TRACE32) | `rvdbg --images <name> load` |
 | Run state; PC and CPSR when halted | `rvdbg status --json` |
 | Stop / resume the core | `rvdbg halt`, `rvdbg go` |
 | Reset and halt at the reset vector; marks every image's FDX link closed | `rvdbg reset` (`--keep-links` leaves them; `--go` or `rvdbg restart` resumes right after) |
-| Why a core stopped, without halting (stop records, FDX links) | `rvdbg cores --json` |
-| Use the images of a directory (a board-tests case, short name, or `latest`) | `rvdbg --images <dir\|name\|latest> <command>`; `rvdbg images` lists them |
+| Why a core stopped, without halting (stop records, FDX links) | `rvdbg --images <name> cores --json` |
+| Use a specific bundle (`tour`, `minimal-c`, `9-wire`, `inject-five`, `latest`) | `rvdbg --images <name\|dir\|latest> <command>`; `rvdbg images --list` lists all |
 | Run a halted core to a symbol or address | `rvdbg run-until <symbol> --json` |
 | AArch32 Hyp fault: vector, HSR decoded, fault addresses | `rvdbg fault --json` |
 | Memory words at an address or symbol (`guest0:SYM+0x3c`) | `rvdbg mem <address\|symbol> [count] --json` |
@@ -53,8 +56,11 @@ runs OpenOCD's GDB server for GDB or VS Code.
 ## Rules
 
 - Run rvdbg inside the project. Put `--json` after the command's arguments.
-- Always run one command per call (`rvdbg status --json`). Bare `rvdbg`
-  starts an interactive session for the user; do not start it yourself.
+- In a zero-config workspace with multiple bundles, inspect available bundles
+  with `rvdbg images --list --json` and pass `--images <name>` explicitly on
+  commands that use images (`flash`, `load`, `verify`, `cores`, `fdx`).
+- Always run one command per call (`rvdbg status --json`). Bare `rvdbg` (or
+  `--pick`) starts an interactive UI for the user; do not start it yourself.
 - Ask the user before `flash`, `load`, `reset`, `restart`, `halt`, `go`, `run-until`,
   `attach`, `down`, `do`, `cmd`, `check --halt`, and anything with
   `--write-otp`. `flash` resets the target and erases flash; it can take

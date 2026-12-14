@@ -333,15 +333,25 @@ struct App {
 }
 
 impl App {
-    fn new(config: Config, cwd: PathBuf, theme: Theme) -> Self {
+    fn new(config: Config, cwd: PathBuf, theme: Theme, open_picker: bool) -> Self {
         let history = session::history_path(&config);
         let mut symbols = SymbolCache::default();
         let image_paths = config.images();
         symbols.refresh(&image_paths);
+        let picker = if open_picker {
+            Some(complete::images_picker(&config.root, &image_paths, &cwd))
+        } else {
+            None
+        };
+        let config_path = if config.has_file {
+            config.file.clone()
+        } else {
+            config.root.clone()
+        };
         let status = Status {
             target: "Detecting probe".into(),
             backend: None,
-            config_path: config.file.clone(),
+            config_path,
             images_summary: format_images_summary(&config),
             image_paths,
             port_summary: None,
@@ -359,7 +369,7 @@ impl App {
             symbols,
             popup: None,
             slash_dismissed: false,
-            picker: None,
+            picker,
             status,
             last_code: 0,
             progress: None,
@@ -878,8 +888,20 @@ impl App {
             return Ok(false);
         };
         match key.code {
-            KeyCode::Up | KeyCode::Char('k') => picker.move_up(),
-            KeyCode::Down | KeyCode::Char('j') => picker.move_down(),
+            KeyCode::Up => picker.move_up(),
+            KeyCode::Down => picker.move_down(),
+            KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::CONTROL) => picker.move_up(),
+            KeyCode::Char('n') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                picker.move_down()
+            }
+            KeyCode::Char('k') if !picker.filterable => picker.move_up(),
+            KeyCode::Char('j') if !picker.filterable => picker.move_down(),
+            KeyCode::Backspace if picker.filterable => picker.pop_filter(),
+            KeyCode::Char('u')
+                if picker.filterable && key.modifiers.contains(KeyModifiers::CONTROL) =>
+            {
+                picker.clear_filter();
+            }
             KeyCode::Esc => self.picker = None,
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.picker = None;
@@ -899,6 +921,13 @@ impl App {
                         self.dispatch_command(item.command, interrupted, requests)?;
                     }
                 }
+            }
+            KeyCode::Char(ch)
+                if picker.filterable
+                    && !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT) =>
+            {
+                picker.push_filter(ch);
             }
             _ => {}
         }
@@ -1198,7 +1227,11 @@ impl App {
                 return Ok(false);
             }
             "images" if has_slash && rest.is_empty() => {
-                self.picker = Some(complete::images_picker(&self.config, &self.cwd));
+                self.picker = Some(complete::images_picker(
+                    &self.config.root,
+                    &self.status.image_paths,
+                    &self.cwd,
+                ));
                 return Ok(false);
             }
             "backend" if rest.is_empty() => {
@@ -1275,7 +1308,7 @@ impl App {
 
     fn overlay_height(&self) -> u16 {
         if let Some(picker) = &self.picker {
-            return (picker.items.len().min(POPUP_MAX_ROWS) as u16) + 2;
+            return (picker.items.len().clamp(1, POPUP_MAX_ROWS) as u16) + 2;
         }
         if let Some(popup) = &self.popup {
             return (popup.items.len().min(POPUP_MAX_ROWS) as u16) + 2;
@@ -1566,22 +1599,42 @@ impl App {
 
     fn render_overlay(&self, area: Rect, buf: &mut Buffer) {
         if let Some(picker) = &self.picker {
-            let count = format!(" {} / {} ", picker.selected + 1, picker.items.len());
+            let count = if picker.items.is_empty() {
+                " 0 / 0 ".to_string()
+            } else {
+                format!(" {} / {} ", picker.selected + 1, picker.items.len())
+            };
+            let title = if picker.filterable {
+                if picker.filter.is_empty() {
+                    format!(" {} (type to filter) ", picker.title)
+                } else {
+                    format!(" {} · filter: {}▌ ", picker.title, picker.filter)
+                }
+            } else {
+                format!(" {} ", picker.title)
+            };
+            let hint = if picker.filterable {
+                " ↑↓ move · type filter · Enter select · Esc close "
+            } else {
+                " Enter select · Esc close "
+            };
             let block = Block::default()
                 .borders(Borders::ALL)
                 .border_type(BorderType::Rounded)
                 .border_style(self.theme.dim())
-                .title(Span::styled(
-                    format!(" {} ", picker.title),
-                    self.theme.bold(),
-                ))
-                .title_bottom(
-                    Line::from(Span::styled(" Enter select · Esc close ", self.theme.dim()))
-                        .right_aligned(),
-                )
+                .title(Span::styled(title, self.theme.bold()))
+                .title_bottom(Line::from(Span::styled(hint, self.theme.dim())).right_aligned())
                 .title_top(Line::from(Span::styled(count, self.theme.dim())).right_aligned());
             let inner = block.inner(area);
             block.render(area, buf);
+            if picker.items.is_empty() {
+                let empty = Line::from(Span::styled(
+                    "  No matching image bundles",
+                    self.theme.dim(),
+                ));
+                Paragraph::new(empty).render(Rect::new(inner.x, inner.y, inner.width, 1), buf);
+                return;
+            }
             let shown = usize::from(inner.height).min(POPUP_MAX_ROWS);
             let start = picker.selected.saturating_sub(shown.saturating_sub(1));
             for (row_idx, item) in picker.items.iter().enumerate().skip(start).take(shown) {
@@ -1979,6 +2032,10 @@ fn truncate_left(text: &str, max_width: usize) -> String {
 pub(crate) fn format_images_summary(config: &Config) -> String {
     let count = 1 + config.extra_elf.len();
     match &config.images_from {
+        crate::config::ImagesFrom::Default => "unselected (/images)".into(),
+        crate::config::ImagesFrom::Bundle { id, .. } => {
+            format!("{id} ({count} ELF{})", if count == 1 { "" } else { "s" })
+        }
         crate::config::ImagesFrom::Directory(dir) => {
             let name = dir
                 .file_name()
@@ -1989,7 +2046,7 @@ pub(crate) fn format_images_summary(config: &Config) -> String {
         crate::config::ImagesFrom::Environment => {
             format!("env ({count} ELF{})", if count == 1 { "" } else { "s" })
         }
-        crate::config::ImagesFrom::Config => {
+        crate::config::ImagesFrom::Explicit | crate::config::ImagesFrom::Config => {
             let elf_name = config
                 .elf
                 .file_name()
@@ -2164,11 +2221,16 @@ impl Drop for SignalHandlers {
     }
 }
 
-pub(crate) fn run(config: Config, flag: Option<Backend>, mode: ScreenMode) -> Result<u8, String> {
+pub(crate) fn run(
+    config: Config,
+    flag: Option<Backend>,
+    mode: ScreenMode,
+    open_picker: bool,
+) -> Result<u8, String> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| config.root.clone());
     let theme = Theme::detect();
     let color = theme.color;
-    let app = App::new(config.clone(), cwd, theme);
+    let app = App::new(config.clone(), cwd, theme, open_picker);
     let terminate = Arc::new(AtomicUsize::new(0));
     #[cfg(unix)]
     let _signals = SignalHandlers::install(&terminate)?;

@@ -9,7 +9,7 @@ use std::time::SystemTime;
 use clap::CommandFactory;
 
 use crate::Cli;
-use crate::config::{self, Backend, Config};
+use crate::config::{self, Backend};
 use crate::session::{self, MenuCommand};
 
 pub(super) const POPUP_MAX_ROWS: usize = 6;
@@ -55,11 +55,45 @@ pub(super) struct PickerItem {
 #[derive(Debug, Clone)]
 pub(super) struct Picker {
     pub title: String,
+    pub all_items: Vec<PickerItem>,
     pub items: Vec<PickerItem>,
+    pub filter: String,
+    pub filterable: bool,
     pub selected: usize,
 }
 
 impl Picker {
+    pub(super) fn plain(title: impl Into<String>, items: Vec<PickerItem>) -> Self {
+        Self {
+            title: title.into(),
+            all_items: items.clone(),
+            items,
+            filter: String::new(),
+            filterable: false,
+            selected: 0,
+        }
+    }
+
+    pub(super) fn filterable(
+        title: impl Into<String>,
+        items: Vec<PickerItem>,
+        selected: usize,
+    ) -> Self {
+        let clamped = if items.is_empty() {
+            0
+        } else {
+            selected.min(items.len() - 1)
+        };
+        Self {
+            title: title.into(),
+            all_items: items.clone(),
+            items,
+            filter: String::new(),
+            filterable: true,
+            selected: clamped,
+        }
+    }
+
     pub(super) fn move_up(&mut self) {
         self.selected = self.selected.saturating_sub(1);
     }
@@ -68,6 +102,51 @@ impl Picker {
         if !self.items.is_empty() {
             self.selected = (self.selected + 1).min(self.items.len() - 1);
         }
+    }
+
+    pub(super) fn push_filter(&mut self, ch: char) {
+        if self.filterable {
+            self.filter.push(ch);
+            self.refilter();
+        }
+    }
+
+    pub(super) fn pop_filter(&mut self) {
+        if self.filterable && self.filter.pop().is_some() {
+            self.refilter();
+        }
+    }
+
+    pub(super) fn clear_filter(&mut self) {
+        if self.filterable && !self.filter.is_empty() {
+            self.filter.clear();
+            self.refilter();
+        }
+    }
+
+    fn refilter(&mut self) {
+        let terms: Vec<String> = self
+            .filter
+            .split_whitespace()
+            .map(str::to_ascii_lowercase)
+            .collect();
+        if terms.is_empty() {
+            self.items = self.all_items.clone();
+        } else {
+            self.items = self
+                .all_items
+                .iter()
+                .filter(|item| {
+                    let hay_label = item.label.to_ascii_lowercase();
+                    let hay_detail = item.detail.to_ascii_lowercase();
+                    terms
+                        .iter()
+                        .all(|t| hay_label.contains(t) || hay_detail.contains(t))
+                })
+                .cloned()
+                .collect();
+        }
+        self.selected = 0;
     }
 
     pub(super) fn chosen(&self) -> Option<&PickerItem> {
@@ -673,12 +752,13 @@ pub(super) fn command_tab_candidates(
         .collect(),
         "images" => {
             let mut out = Vec::new();
-            let discovered = config::discover_image_dirs(root, cwd);
-            if "latest".starts_with(word) && !discovered.is_empty() {
+            let bundles = config::discover_bundles(root, cwd, false);
+            let needle = word.to_ascii_lowercase();
+            if "latest".starts_with(&needle) && !bundles.is_empty() {
                 out.push(Candidate {
                     insert: "latest".into(),
                     label: "latest".into(),
-                    detail: "Newest built image directory".into(),
+                    detail: "Newest built image bundle".into(),
                     unavailable: None,
                     run_on_enter: false,
                     replace_start: word_start,
@@ -686,19 +766,31 @@ pub(super) fn command_tab_candidates(
                     add_space: false,
                 });
             }
-            for item in discovered {
-                let rel = display_image_dir(&item.dir, root, cwd);
-                let leaf = item.dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                if rel.starts_with(word) || leaf.starts_with(word) {
-                    let insert = if rel.contains(char::is_whitespace) {
-                        format!("'{rel}'")
+            for bundle in bundles {
+                let id_lower = bundle.id.to_ascii_lowercase();
+                let leaf = Path::new(&bundle.id)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if id_lower.starts_with(&needle)
+                    || leaf.starts_with(&needle)
+                    || (!needle.is_empty() && id_lower.contains(&needle))
+                {
+                    let insert = if bundle.id.contains(char::is_whitespace) {
+                        format!("'{}'", bundle.id)
                     } else {
-                        rel.clone()
+                        bundle.id.clone()
                     };
                     out.push(Candidate {
                         insert,
-                        label: rel,
-                        detail: format!("{} ELF(s){}", item.count, format_age(item.modified)),
+                        label: bundle.id.clone(),
+                        detail: format!(
+                            "[{}] {}{}",
+                            bundle.kind.name(),
+                            bundle.elf_summary(),
+                            format_age(bundle.modified)
+                        ),
                         unavailable: None,
                         run_on_enter: false,
                         replace_start: word_start,
@@ -934,9 +1026,9 @@ pub(super) fn backend_picker(current: Option<Backend>) -> Picker {
             label.to_string()
         }
     };
-    Picker {
-        title: "Select Backend".into(),
-        items: vec![
+    Picker::plain(
+        "Select Backend",
+        vec![
             PickerItem {
                 label: mark(Some(Backend::Trace32), "trace32"),
                 detail: "Lauterbach TRACE32 PowerView".into(),
@@ -953,8 +1045,7 @@ pub(super) fn backend_picker(current: Option<Backend>) -> Picker {
                 command: "reconnect".into(),
             },
         ],
-        selected: 0,
-    }
+    )
 }
 
 pub(super) fn fdx_picker(link_names: &[String], active: bool) -> Picker {
@@ -990,19 +1081,7 @@ pub(super) fn fdx_picker(link_names: &[String], active: bool) -> Picker {
             command: "/fdx-close".into(),
         });
     }
-    Picker {
-        title: "FDX Links".into(),
-        items,
-        selected: 0,
-    }
-}
-
-fn display_image_dir(dir: &Path, root: &Path, cwd: &Path) -> String {
-    dir.strip_prefix(cwd)
-        .or_else(|_| dir.strip_prefix(root))
-        .unwrap_or(dir)
-        .display()
-        .to_string()
+    Picker::plain("FDX Links", items)
 }
 
 fn format_age(modified: Option<SystemTime>) -> String {
@@ -1024,37 +1103,49 @@ fn format_age(modified: Option<SystemTime>) -> String {
     }
 }
 
-pub(super) fn images_picker(config: &Config, cwd: &Path) -> Picker {
-    let found = config::discover_image_dirs(&config.root, cwd);
+pub(super) fn images_picker(root: &Path, active_images: &[PathBuf], cwd: &Path) -> Picker {
+    let found = config::discover_bundles(root, cwd, false);
+    let last_id = config::load_last_bundle(root);
+    let mut selected = None;
+    let mut last_match = None;
     let mut items: Vec<PickerItem> = found
         .into_iter()
-        .take(24)
-        .map(|item| {
-            let display = display_image_dir(&item.dir, &config.root, cwd);
-            let quoted = if display.contains(char::is_whitespace) {
-                format!("images '{display}'")
+        .enumerate()
+        .map(|(idx, bundle)| {
+            let is_current = !active_images.is_empty() && bundle.images() == active_images;
+            if is_current && selected.is_none() {
+                selected = Some(idx);
+            }
+            if last_id.as_deref() == Some(bundle.id.as_str()) && last_match.is_none() {
+                last_match = Some(idx);
+            }
+            let quoted = if bundle.id.contains(char::is_whitespace) {
+                format!("images '{}'", bundle.id)
             } else {
-                format!("images {display}")
+                format!("images {}", bundle.id)
             };
+            let current_tag = if is_current { " (current)" } else { "" };
             PickerItem {
-                label: display,
-                detail: format!("{} ELF image(s){}", item.count, format_age(item.modified)),
+                label: format!("{}{current_tag}", bundle.id),
+                detail: format!(
+                    "[{}] {}{}",
+                    bundle.kind.name(),
+                    bundle.elf_summary(),
+                    format_age(bundle.modified)
+                ),
                 command: quoted,
             }
         })
         .collect();
     if items.is_empty() {
         items.push(PickerItem {
-            label: "images".into(),
-            detail: "Show currently configured images".into(),
-            command: "images".into(),
+            label: "images --list".into(),
+            detail: "List discovered image bundles".into(),
+            command: "images --list".into(),
         });
     }
-    Picker {
-        title: "Switch Image Directory".into(),
-        items,
-        selected: 0,
-    }
+    let initial = selected.or(last_match).unwrap_or(0);
+    Picker::filterable("Select Image Bundle", items, initial)
 }
 
 fn path_candidates(

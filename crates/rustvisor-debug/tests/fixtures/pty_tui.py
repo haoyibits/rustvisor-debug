@@ -605,3 +605,60 @@ with tempfile.TemporaryDirectory() as directory, socket.socket() as port:
         run = subprocess.run([BIN, *args], cwd=directory, input="", capture_output=True,
                              text=True, timeout=5)
         assert run.returncode != 0 and ("--tui" in run.stderr or "--inline" in run.stderr) and not run.stdout, run
+
+
+# Zero-config mode (no rvdbg.toml): auto-discovers bundles, opens filterable startup picker in TUI,
+# lists bundles via `images --list --json`, and refuses blind non-TTY `flash` when multiple bundles exist.
+with tempfile.TemporaryDirectory() as zdir:
+    ex_tour = Path(zdir, "examples/tour")
+    ex_rel = ex_tour / "target/thumbv8r-none-eabihf/release"
+    ex_guest = ex_tour / "guests/pair"
+    can_dir = Path(zdir, "target/can-gw/images-9-wire")
+    ex_rel.mkdir(parents=True)
+    ex_guest.mkdir(parents=True)
+    can_dir.mkdir(parents=True)
+    (Path(zdir) / ".git").mkdir()
+    (ex_tour / "Cargo.toml").write_text("[workspace]\n")
+    test_elf = make_test_elf([("RUSTVISOR_FDX", 0x3000, 0xC0)])
+    (ex_rel / "hypervisor").write_bytes(test_elf)
+    (ex_rel / "pair").write_bytes(test_elf)
+    (ex_guest / "guest.toml").write_text('[guest]\nname = "pair"\n')
+    (ex_tour / "deployment.toml").write_text(
+        '[deployment]\nname = "tour"\nguests = ["guests/pair/guest.toml"]\n'
+    )
+    (can_dir / "hypervisor").write_bytes(test_elf)
+    (can_dir / "guest0.elf").write_bytes(test_elf)
+
+    listed = subprocess.run(
+        [BIN, "images", "--list", "--json"],
+        cwd=zdir,
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=True,
+    )
+    payload = json.loads(listed.stdout)["result"]
+    bundle_ids = [b["id"] for b in payload["bundles"]]
+    assert "tour" in bundle_ids and "can-gw/images-9-wire" in bundle_ids, bundle_ids
+
+    guard = subprocess.run(
+        [BIN, "--backend", "openocd", "flash"],
+        cwd=zdir,
+        input="",
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert guard.returncode == 1 and "multiple image bundles available" in guard.stderr, guard
+
+    ztty = Tui(zdir, "trace32")
+    try:
+        ztty.expect("Select Image Bundle (type to filter)")
+        idx = ztty.send(b"9-wire")
+        ztty.expect("filter: 9-wire", idx)
+        idx = ztty.send(b"\r")
+        ztty.expect("images can-gw/images-9-wire", idx)
+        assert (Path(zdir) / ".rvdbg/last-images").read_text().strip() == "can-gw/images-9-wire"
+        ztty.finish(signal.SIGTERM)
+    finally:
+        ztty.close()

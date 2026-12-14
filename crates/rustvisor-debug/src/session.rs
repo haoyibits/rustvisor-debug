@@ -280,7 +280,14 @@ pub fn split_line(line: &str) -> Result<Vec<String>, String> {
 }
 
 /// `do`'s options that take the next word as their value.
-const DO_VALUE_OPTIONS: [&str; 4] = ["--timeout", "--config", "--backend", "--images"];
+const DO_VALUE_OPTIONS: [&str; 6] = [
+    "--timeout",
+    "--config",
+    "--backend",
+    "--images",
+    "--elf",
+    "--extra",
+];
 
 /// The words of a `do` line: the options and the script as a shell splits
 /// them, then the script's arguments as PRACTICE reads them. A `"…"`
@@ -600,13 +607,26 @@ impl Session {
             Some(Backend::Trace32) => Some(format!("RCL :{}", probe::rcl_port(&self.config))),
             None => None,
         };
+        let config_path = if self.config.has_file {
+            self.config.file.clone()
+        } else {
+            self.config.root.clone()
+        };
         crate::tui::Status {
             target: self.target_state(),
             backend: self.backend,
-            config_path: self.config.file.clone(),
+            config_path,
             images_summary: crate::tui::format_images_summary(&self.config),
             image_paths: self.config.images(),
             port_summary,
+        }
+    }
+
+    fn config_display(&self) -> String {
+        if self.config.has_file {
+            self.config.file.display().to_string()
+        } else {
+            format!("{} (built-in SR6P6)", self.config.root.display())
         }
     }
 
@@ -620,7 +640,7 @@ impl Session {
             "{} {}  {}\n{}  {backend}\n{}   {}",
             style.label("rvdbg"),
             env!("CARGO_PKG_VERSION"),
-            style.dim(self.config.file.display()),
+            style.dim(self.config_display()),
             style.label("backend"),
             style.label("images"),
             self.images_line()
@@ -721,7 +741,7 @@ impl Session {
             "{} {}  {}\n{}  {backend}\n{}   {}\n\n{}\n",
             style.label("rvdbg"),
             env!("CARGO_PKG_VERSION"),
-            style.dim(self.config.file.display()),
+            style.dim(self.config_display()),
             style.label("backend"),
             style.label("images"),
             self.images_line(),
@@ -876,32 +896,26 @@ impl Session {
         flow
     }
 
-    /// `images <dir>`: the session's images from now on.
+    /// `images <bundle|dir>`: the session's images from now on.
     fn switch_images(&mut self, dir: &str) {
         let cwd = std::env::current_dir().unwrap_or_else(|_| self.config.root.clone());
-        let path = match config::resolve_images_dir(Path::new(dir), &cwd, &self.config.root) {
-            Ok(path) => path,
+        let bundle = match config::resolve_bundle(Path::new(dir), &cwd, &self.config.root) {
+            Ok(bundle) => bundle,
             Err(error) => {
                 self.error(&error);
                 return;
             }
         };
-        match self.config.clone().with_images(&path) {
-            Ok(config) => {
-                self.fdx_boundary("images");
-                self.config = config;
-                // The connection and the links belong to the old images.
-                self.powerview = None;
-                self.history.clear();
-                self.refresh_fdx_targets();
-                self.note(&format!(
-                    "images from {}: {} and {} extra image(s)",
-                    path.display(),
-                    self.config.elf.display(),
-                    self.config.extra_elf.len()
-                ));
-            }
-            Err(error) => self.error(&error),
+        config::save_last_bundle(&self.config.root, &bundle.id);
+        self.fdx_boundary("images");
+        self.config = self.config.clone().with_bundle(&bundle);
+        // The connection and the links belong to the old images.
+        self.powerview = None;
+        self.history.clear();
+        self.refresh_fdx_targets();
+        self.note(&format!("images {}: {}", bundle.id, bundle.elf_summary()));
+        if let Some(note) = &bundle.note {
+            self.note(note);
         }
     }
 
@@ -1015,12 +1029,46 @@ impl Session {
                 return Flow::Continue;
             }
         };
-        if cli.tui.is_some() || cli.inline {
-            self.error("--tui and --inline are session startup options");
+        if cli.tui.is_some() || cli.inline || cli.pick {
+            self.error("--tui, --inline, and --pick are startup options; use '/images' or 'images <name>' here");
             return Flow::Continue;
         }
         if cli.config.is_some() || cli.backend.is_some() {
             self.error("--config and --backend are fixed for the session; use 'backend <name>'");
+            return Flow::Continue;
+        }
+        if let Some(elf_path) = &cli.elf {
+            let cwd = std::env::current_dir().unwrap_or_else(|_| self.config.root.clone());
+            let resolved_elf = cwd.join(elf_path);
+            let resolved_extra = cli.extra.iter().map(|p| cwd.join(p)).collect();
+            self.fdx_boundary("images");
+            self.config = self
+                .config
+                .clone()
+                .with_explicit_images(resolved_elf, resolved_extra);
+            self.powerview = None;
+            self.history.clear();
+            self.refresh_fdx_targets();
+        } else if let Some(dir) = &cli.images {
+            self.switch_images(&dir.to_string_lossy());
+            if self.failure.is_some() {
+                return Flow::Continue;
+            }
+        }
+        if matches!(
+            cli.command.as_ref(),
+            Some(
+                Commands::Open
+                    | Commands::Flash { .. }
+                    | Commands::Load
+                    | Commands::Debug { .. }
+                    | Commands::Adapter
+                    | Commands::Vscode
+                    | Commands::Rustrover
+            )
+        ) && let Err(error) = self.config.materialize_active_file()
+        {
+            self.error(&error);
             return Flow::Continue;
         }
         let Some(command) = cli.command else {
@@ -1387,16 +1435,23 @@ pub(crate) fn history_path(config: &Config) -> Option<PathBuf> {
     crate::run_dir(config).ok().map(|dir| dir.join("history"))
 }
 
-/// Load the project and apply any command-line image override.
+/// Load the project (or zero-config SR6P6 defaults) and apply any command-line image override.
 pub(crate) fn load_config(
-    path: &Path,
+    explicit: Option<&Path>,
     cwd: &Path,
     images: Option<&Path>,
+    elf: Option<&Path>,
+    extra: &[PathBuf],
 ) -> Result<Config, String> {
-    let mut config = config::load(path)?;
-    if let Some(dir) = images {
-        let resolved = config::resolve_images_dir(dir, cwd, &config.root)?;
-        config = config.with_images(&resolved)?;
+    let mut config = config::load_or_default(explicit, cwd)?;
+    if let Some(elf_path) = elf {
+        let resolved_elf = cwd.join(elf_path);
+        let resolved_extra = extra.iter().map(|p| cwd.join(p)).collect();
+        config = config.with_explicit_images(resolved_elf, resolved_extra);
+    } else if let Some(dir) = images {
+        let bundle = config::resolve_bundle(dir, cwd, &config.root)?;
+        config::save_last_bundle(&config.root, &bundle.id);
+        config = config.with_bundle(&bundle);
     }
     Ok(config)
 }
@@ -1408,16 +1463,27 @@ pub fn run(
     flag: Option<Backend>,
     json: bool,
     images: Option<&Path>,
+    elf: Option<&Path>,
+    extra: &[PathBuf],
 ) -> Result<u8, String> {
     let style = Style::stdout();
-    let path = match config::find(explicit, cwd) {
-        Ok(path) => path,
+    let mut config = match load_config(explicit, cwd, images, elf, extra) {
+        Ok(config) => config,
         Err(error) => {
-            println!("{}\n", help_text(style, None));
+            if !json {
+                println!("{}\n", help_text(style, None));
+            }
             return Err(error);
         }
     };
-    let config = load_config(&path, cwd, images)?;
+    // In non-TUI stream mode (`TERM=dumb` or pipe without `ELF`), pre-populate
+    // a sensible default bundle when zero-config left images unselected.
+    if !config.has_file
+        && config.images_from == config::ImagesFrom::Default
+        && let Some(bundle) = crate::best_default_bundle(&config, cwd).0
+    {
+        config = config.with_bundle(&bundle);
+    }
 
     // Ctrl-C sets the flag instead of ending rvdbg; the line editor reads it
     // as a key while it waits for input.

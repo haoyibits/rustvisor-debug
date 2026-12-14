@@ -94,7 +94,7 @@ rvdbg vscode                 # 或：rvdbg rustrover（TRACE32）
 | `rustrover` | 写 `.run/TRACE32 Attach.run.xml`（LSP4IJ） | 支持 | — |
 | `status`、`halt`、`go` | 运行状态（停着时还有 PC 和 CPSR）、停核、继续运行（核已经在跑时 `go` 会说明并正常返回） | 支持 | 支持 |
 | `cores` | 核运行时读出每个核的 stop record（`RUSTVISOR_STOP_RECORDS`）和每个镜像的 FDX 链接 | 经 `AD:` | 经 MEM-AP |
-| `images` | 镜像列表、来源、FDX 链接以及链接是否打开 | 支持 | 支持 |
+| `images` | 当前使用的镜像与 FDX 链接，或 `--list`（`--runs`）列出全部自动发现的镜像包 | 支持 | 支持 |
 | `fault` | AArch32 Hyp 异常报告 | 还有 `--trace [N]` | 同样的报告；核必须停在 Hyp 模式 |
 | `mem <地址\|符号> [n]` | 读 32 位字（支持 `<镜像>:符号+偏移`） | 支持 | 经 MEM-AP，符号来自 ELF |
 | `ram <地址\|符号> [n]`、`ram … = v…` / `--write v…` | 核运行时批量读写普通 RAM（不能用于 MMIO）；支持 `<镜像范围>:符号+偏移`、4 字节 ASCII 标签（`GOGO`/`DONE`）及读回 ASCII 旁注 | 经 `AD:` | 经 MEM-AP |
@@ -155,7 +155,7 @@ rvdbg [openocd halted]> quit
 
 ## 配置
 
-`rvdbg.toml` 所在的目录就是项目根目录，文件里的相对路径都相对于这个目录。`rvdbg init` 生成带注释的文件，默认值是 SR6P6 的。
+在 SR6P6 上无需创建 `rvdbg.toml`：`rvdbg` 内置 SR6P6 默认配置，并自动发现工作区中的 `deployment*.toml` 部署工程与 `target/` 构建产物；裸敲 `rvdbg` 进入 TUI 时若有多套镜像会自动弹出可输入过滤的选择框。只有在需要覆盖晶振、端口等非默认硬件配置时，才需用 `rvdbg init` 生成 `rvdbg.toml`（文件所在目录即项目根目录）。
 
 | 段 | 键 |
 |---|---|
@@ -268,11 +268,13 @@ EXTRA_ELF="build/guest.elf build/other.elf" rvdbg flash
 EXTRA_ELF= rvdbg flash      # 只烧 elf；用 TRACE32 时其他镜像所在的扇区会被擦掉
 ```
 
-`--images 目录` 从一个构建目录取镜像，不用 `rvdbg.toml` 里的：`hypervisor`（或目录里唯一的其他 ELF）作为 `elf`，再按顺序把 `guest0.elf`、`guest1.elf`…… 作为 `extra_elf`。`目录` 也支持填 `target/board-tests/` 下的短名（如 `inject-five`）或 `latest`（最新构建目录）。`rvdbg images` 列出命令会用哪些镜像、它们从哪里来。
+`--images 名称|目录` 选择一套自动发现的镜像包（`deployment*.toml` 短名如 `tour`、`minimal-c`，`target/` 构建短名如 `inject-five`、`9-wire`，`latest` 最新就绪镜像包，或显式目录路径）。`-p` / `--pick` 在终端弹出实时过滤选择器；`--elf 文件 [--extra 文件...]` 可直接指定任意 ELF 组合。`rvdbg images --list`（支持 `--json`、`--runs`）列出全部自动发现的可烧录镜像包。
 
 ```sh
+rvdbg images --list
+rvdbg --images tour flash
 rvdbg --images inject-five flash
-rvdbg --images latest
+rvdbg -p flash
 ```
 
 ## 在 IDE 或 GDB 里调试

@@ -86,9 +86,32 @@ struct Cli {
     #[arg(long, global = true)]
     json: bool,
 
-    /// Use the images in this directory instead of rvdbg.toml's and ELF/EXTRA_ELF: `hypervisor` (or its only other ELF) and guest0.elf, guest1.elf, ... (a board-tests case directory)
-    #[arg(long, global = true, value_name = "DIR")]
+    /// Interactively pick an auto-discovered image bundle
+    #[arg(
+        short = 'p',
+        long,
+        global = true,
+        conflicts_with_all = ["json", "images", "elf"]
+    )]
+    pick: bool,
+
+    /// Use an auto-discovered image bundle (short name like `tour`, `9-wire`, `inject-five`, `latest`) or directory
+    #[arg(long, global = true, value_name = "NAME|DIR")]
     images: Option<PathBuf>,
+
+    /// Primary EL2 ELF image (overrides default images without an rvdbg.toml or bundle directory)
+    #[arg(long, global = true, value_name = "FILE", conflicts_with = "images")]
+    elf: Option<PathBuf>,
+
+    /// Extra Guest ELF image(s), flashed and loaded in order (repeatable; used with --elf)
+    #[arg(
+        long,
+        global = true,
+        value_name = "FILE",
+        requires = "elf",
+        conflicts_with = "images"
+    )]
+    extra: Vec<PathBuf>,
 
     /// Without a command, an interactive session starts
     #[command(subcommand)]
@@ -229,8 +252,15 @@ enum Commands {
     },
     /// The hypervisor's stop records and the images' FDX links, read while the cores run
     Cores,
-    /// The images in use, where they come from, and their FDX links (in a session, 'images <dir>' switches to a directory's images)
-    Images,
+    /// The images in use and their FDX links, or `--list` to discover all flashable bundles
+    Images {
+        /// List all auto-discovered flashable image bundles in the workspace
+        #[arg(short, long)]
+        list: bool,
+        /// With `--list`: also include historical timestamped run archives under target/board-tests/
+        #[arg(long, requires = "list")]
+        runs: bool,
+    },
     /// TRACE32: SYStem.Down
     Down,
     /// Run a halted core until it reaches a symbol or address (hardware breakpoint)
@@ -432,31 +462,20 @@ fn run(cli: Cli) -> Result<u8, String> {
                 "{flag_name} requires a terminal on stdin and stdout"
             ));
         }
-        return tui::run(
-            session::load_config(
-                &config::find(cli.config.as_deref(), &cwd)?,
-                &cwd,
-                cli.images.as_deref(),
-            )?,
-            flag,
-            mode,
-        );
+        let (config, open_picker) = prepare_tui_config(&cli, &cwd)?;
+        return tui::run(config, flag, mode, open_picker);
     }
-    let Some(command) = cli.command else {
+    let Some(command) = &cli.command else {
         let interactive_tty = !cli.json
             && std::io::stdin().is_terminal()
             && std::io::stdout().is_terminal()
             && std::env::var("TERM").as_deref() != Ok("dumb");
         if interactive_tty {
-            return tui::run(
-                session::load_config(
-                    &config::find(cli.config.as_deref(), &cwd)?,
-                    &cwd,
-                    cli.images.as_deref(),
-                )?,
-                flag,
-                tui::ScreenMode::Fullscreen,
-            );
+            let (config, open_picker) = prepare_tui_config(&cli, &cwd)?;
+            return tui::run(config, flag, tui::ScreenMode::Fullscreen, open_picker);
+        }
+        if cli.pick {
+            return Err("--pick requires an interactive terminal".into());
         }
         return session::run(
             cli.config.as_deref(),
@@ -464,19 +483,68 @@ fn run(cli: Cli) -> Result<u8, String> {
             flag,
             cli.json,
             cli.images.as_deref(),
+            cli.elf.as_deref(),
+            &cli.extra,
         );
     };
     if let Commands::Init = command {
         return init_command(&cwd);
     }
-    if let Commands::Skill { dir } = &command {
+    if let Commands::Skill { dir } = command {
         return install_skill(dir.as_deref());
     }
-    let path = config::find(cli.config.as_deref(), &cwd)?;
-    let mut config = config::load(&path)?;
-    if let Some(dir) = &cli.images {
-        let resolved = config::resolve_images_dir(dir, &cwd, &config.root)?;
-        config = config.with_images(&resolved)?;
+    let command = cli.command.expect("checked above");
+    let mut config = session::load_config(
+        cli.config.as_deref(),
+        &cwd,
+        cli.images.as_deref(),
+        cli.elf.as_deref(),
+        &cli.extra,
+    )?;
+    if cli.pick {
+        if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+            return Err("--pick requires an interactive terminal".into());
+        }
+        let bundle = pick_bundle_tty(&config, &cwd)?;
+        config::save_last_bundle(&config.root, &bundle.id);
+        config = config.with_bundle(&bundle);
+    } else if !config.has_file && config.images_from == config::ImagesFrom::Default {
+        let (default_bundle, cwd_unique, ready_count) = best_default_bundle(&config, &cwd);
+        if cwd_unique || ready_count == 1 {
+            if let Some(bundle) = default_bundle {
+                config = config.with_bundle(&bundle);
+            }
+        } else if needs_images(&command) {
+            let found = config::discover_bundles(&config.root, &cwd, false);
+            if found.is_empty() {
+                return Err(format!(
+                    "no flashable image bundles found under {}; build images first or pass --elf <path>",
+                    config.root.display()
+                ));
+            }
+            let ids: Vec<&str> = found.iter().take(8).map(|b| b.id.as_str()).collect();
+            let more = if found.len() > 8 {
+                format!(", … (+{} more)", found.len() - 8)
+            } else {
+                String::new()
+            };
+            return Err(format!(
+                "multiple image bundles available ({}{more}); pass --images <name> or --pick (see 'rvdbg images --list')",
+                ids.join(", ")
+            ));
+        }
+    }
+    if matches!(
+        &command,
+        Commands::Open
+            | Commands::Flash { .. }
+            | Commands::Load
+            | Commands::Debug { .. }
+            | Commands::Adapter
+            | Commands::Vscode
+            | Commands::Rustrover
+    ) {
+        config.materialize_active_file()?;
     }
     let mut env = Env {
         config: &config,
@@ -492,6 +560,398 @@ fn install_skill(dir: Option<&Path>) -> Result<u8, String> {
     let path = skill::install(dir)?;
     println!("{} {}", Style::stdout().good("installed"), path.display());
     Ok(0)
+}
+
+/// Choose the initial bundle for zero-config startup: `(bundle, cwd_unique, ready_count)`.
+pub(crate) fn best_default_bundle(
+    config: &Config,
+    cwd: &Path,
+) -> (Option<config::ImageBundle>, bool, usize) {
+    let bundles = config::discover_bundles(&config.root, cwd, false);
+    let ready_count = bundles.iter().filter(|b| b.is_ready()).count();
+    if cwd != config.root {
+        let cwd_matches: Vec<&config::ImageBundle> = bundles
+            .iter()
+            .filter(|b| b.project_dir == cwd && b.is_ready())
+            .collect();
+        if cwd_matches.len() == 1 {
+            return (Some(cwd_matches[0].clone()), true, ready_count);
+        }
+    }
+    if let Some(last_id) = config::load_last_bundle(&config.root)
+        && let Some(found) = bundles.iter().find(|b| b.id == last_id && b.is_ready())
+    {
+        return (Some(found.clone()), false, ready_count);
+    }
+    let fallback = bundles
+        .iter()
+        .find(|b| b.is_ready())
+        .or_else(|| bundles.first())
+        .cloned();
+    (fallback, false, ready_count)
+}
+
+fn prepare_tui_config(cli: &Cli, cwd: &Path) -> Result<(Config, bool), String> {
+    let mut config = session::load_config(
+        cli.config.as_deref(),
+        cwd,
+        cli.images.as_deref(),
+        cli.elf.as_deref(),
+        &cli.extra,
+    )?;
+    let explicit_images = cli.images.is_some()
+        || cli.elf.is_some()
+        || config.images_from == config::ImagesFrom::Environment;
+    let mut open_picker = cli.pick;
+    if !explicit_images && !config.has_file && config.images_from == config::ImagesFrom::Default {
+        let (default_bundle, cwd_unique, ready_count) = best_default_bundle(&config, cwd);
+        if let Some(bundle) = default_bundle {
+            config = config.with_bundle(&bundle);
+        }
+        if ready_count > 1 && !cwd_unique {
+            open_picker = true;
+        }
+    }
+    Ok((config, open_picker))
+}
+
+fn needs_images(command: &Commands) -> bool {
+    match command {
+        Commands::Flash { .. }
+        | Commands::Load
+        | Commands::Debug { .. }
+        | Commands::Adapter
+        | Commands::Vscode
+        | Commands::Rustrover
+        | Commands::Cores => true,
+        Commands::Verify { elf, .. } => elf.is_none(),
+        Commands::Fdx(args) => args.address.is_none(),
+        _ => false,
+    }
+}
+
+fn format_bundle_age(modified: Option<std::time::SystemTime>) -> String {
+    let Some(mtime) = modified else {
+        return String::new();
+    };
+    let Ok(elapsed) = std::time::SystemTime::now().duration_since(mtime) else {
+        return String::new();
+    };
+    let secs = elapsed.as_secs();
+    if secs < 60 {
+        format!("{secs}s ago")
+    } else if secs < 3600 {
+        format!("{}m ago", secs / 60)
+    } else if secs < 86400 {
+        format!("{}h ago", secs / 3600)
+    } else {
+        format!("{}d ago", secs / 86400)
+    }
+}
+
+fn list_bundles(
+    config: &Config,
+    cwd: &Path,
+    include_runs: bool,
+    json: bool,
+    unselected_hint: bool,
+) -> Result<u8, String> {
+    let style = Style::stdout();
+    let bundles = config::discover_bundles(&config.root, cwd, include_runs);
+    let last_id = config::load_last_bundle(&config.root);
+    let mut lines = Vec::new();
+    if unselected_hint && !json {
+        lines.push(style.dim(
+            "no image bundle selected; pass '--images <name>' or '--pick' (in TUI: '/images'):",
+        ));
+    }
+    if bundles.is_empty() {
+        lines.push(format!(
+            "no flashable image bundles found under {}",
+            config.root.display()
+        ));
+    } else {
+        let width = bundles
+            .iter()
+            .map(|b| b.id.len())
+            .max()
+            .unwrap_or(16)
+            .clamp(16, 34);
+        let group_of = |k: config::BundleKind| -> usize {
+            match k {
+                config::BundleKind::Deployment | config::BundleKind::Project => 0,
+                config::BundleKind::Build => 1,
+                config::BundleKind::Run => 2,
+            }
+        };
+        for (group_idx, title) in ["deployments", "builds", "run archives"].iter().enumerate() {
+            let section: Vec<&config::ImageBundle> = bundles
+                .iter()
+                .filter(|b| group_of(b.kind) == group_idx)
+                .collect();
+            if section.is_empty() {
+                continue;
+            }
+            if !lines.is_empty() {
+                lines.push(String::new());
+            }
+            lines.push(style.label(title));
+            for b in section {
+                let id_col = format!("{:<width$}", b.id);
+                let id_styled = if b.is_ready() {
+                    style.value(&id_col)
+                } else {
+                    style.warn(&id_col)
+                };
+                let age = format_bundle_age(b.modified);
+                let age_part = if age.is_empty() {
+                    String::new()
+                } else {
+                    format!("  {}", style.dim(age))
+                };
+                let last_tag = if last_id.as_deref() == Some(b.id.as_str()) {
+                    format!(" {}", style.good("(last)"))
+                } else {
+                    String::new()
+                };
+                let note_part = match &b.note {
+                    Some(n) => format!("  {}", style.dim(format!("— {n}"))),
+                    None => String::new(),
+                };
+                lines.push(format!(
+                    "  {id_styled}  {}{age_part}{last_tag}{note_part}",
+                    b.elf_summary()
+                ));
+            }
+        }
+    }
+    let json_items: Vec<serde_json::Value> = bundles
+        .iter()
+        .map(|b| {
+            serde_json::json!({
+                "id": b.id,
+                "kind": b.kind.name(),
+                "ready": b.is_ready(),
+                "source": b.source.display().to_string(),
+                "elf": b.elf.display().to_string(),
+                "extra_elf": b.extra_elf.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+                "missing": b.missing.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+                "summary": b.elf_summary(),
+                "note": b.note,
+            })
+        })
+        .collect();
+    inspect::emit(
+        "images",
+        json,
+        Ok(inspect::Outcome {
+            text: lines.join("\n"),
+            json: serde_json::json!({
+                "root": config.root.display().to_string(),
+                "last": last_id,
+                "bundles": json_items,
+            }),
+            code: 0,
+        }),
+    )
+}
+
+/// Lightweight inline TTY selector for `rvdbg flash` / `rvdbg --pick <cmd>`.
+fn pick_bundle_tty(config: &Config, cwd: &Path) -> Result<config::ImageBundle, String> {
+    use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+    use crossterm::{cursor, execute, terminal};
+    use std::io::Write;
+
+    struct RawModeGuard;
+    impl Drop for RawModeGuard {
+        fn drop(&mut self) {
+            let _ = terminal::disable_raw_mode();
+        }
+    }
+
+    let all = config::discover_bundles(&config.root, cwd, false);
+    if all.is_empty() {
+        return Err(format!(
+            "no flashable image bundles found under {}; build images first",
+            config.root.display()
+        ));
+    }
+    let last_id = config::load_last_bundle(&config.root);
+    let mut filter = String::new();
+    let mut selected: usize = last_id
+        .as_deref()
+        .and_then(|id| all.iter().position(|b| b.id == id))
+        .unwrap_or(0);
+
+    let style = Style::stderr();
+    terminal::enable_raw_mode().map_err(|e| format!("cannot enable terminal raw mode: {e}"))?;
+    let _guard = RawModeGuard;
+    let mut err = std::io::stderr();
+    let max_rows = 8usize;
+    let mut drawn_lines = 0u16;
+
+    loop {
+        let terms: Vec<String> = filter
+            .split_whitespace()
+            .map(str::to_ascii_lowercase)
+            .collect();
+        let filtered: Vec<&config::ImageBundle> = all
+            .iter()
+            .filter(|b| {
+                if terms.is_empty() {
+                    return true;
+                }
+                let id_l = b.id.to_ascii_lowercase();
+                let sum_l = b.elf_summary().to_ascii_lowercase();
+                terms.iter().all(|t| id_l.contains(t) || sum_l.contains(t))
+            })
+            .collect();
+        if selected >= filtered.len() {
+            selected = filtered.len().saturating_sub(1);
+        }
+
+        if drawn_lines > 0 {
+            let _ = execute!(
+                err,
+                cursor::MoveToColumn(0),
+                cursor::MoveUp(drawn_lines),
+                terminal::Clear(terminal::ClearType::FromCursorDown)
+            );
+        }
+
+        let header = if filter.is_empty() {
+            format!(
+                "{} {} {}\r\n",
+                style.label("Select image bundle"),
+                style.dim("(↑↓ move, type to filter, Enter confirm, Esc cancel)"),
+                style.dim(format!(
+                    "[{}/{}]",
+                    (selected + 1).min(filtered.len()),
+                    filtered.len()
+                ))
+            )
+        } else {
+            format!(
+                "{} filter: {}▌ {}\r\n",
+                style.label("Select image bundle"),
+                style.value(&filter),
+                style.dim(format!(
+                    "[{}/{}]",
+                    (selected + 1).min(filtered.len()),
+                    filtered.len()
+                ))
+            )
+        };
+        let _ = err.write_all(header.as_bytes());
+        let mut lines = 1u16;
+
+        if filtered.is_empty() {
+            let _ =
+                err.write_all(format!("  {}\r\n", style.dim("(no matching bundles)")).as_bytes());
+            lines += 1;
+        } else {
+            let shown = filtered.len().min(max_rows);
+            let start = selected.saturating_sub(shown.saturating_sub(1));
+            for (idx, b) in filtered.iter().enumerate().skip(start).take(shown) {
+                let marker = if idx == selected {
+                    style.good("❯")
+                } else {
+                    " ".to_string()
+                };
+                let id_text = if idx == selected {
+                    style.value(format!("{:<26}", b.id))
+                } else {
+                    format!("{:<26}", b.id)
+                };
+                let age = format_bundle_age(b.modified);
+                let age_str = if age.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {age}")
+                };
+                let detail = style.dim(format!("[{}] {}{age_str}", b.kind.name(), b.elf_summary()));
+                let _ = err.write_all(format!(" {marker} {id_text} {detail}\r\n").as_bytes());
+                lines += 1;
+            }
+        }
+        let _ = err.flush();
+        drawn_lines = lines;
+
+        let Event::Key(key) = event::read().map_err(|e| format!("terminal input error: {e}"))?
+        else {
+            continue;
+        };
+        if key.kind == KeyEventKind::Release {
+            continue;
+        }
+        match key.code {
+            KeyCode::Up => selected = selected.saturating_sub(1),
+            KeyCode::Down if !filtered.is_empty() => {
+                selected = (selected + 1).min(filtered.len() - 1);
+            }
+            KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                selected = selected.saturating_sub(1);
+            }
+            KeyCode::Char('n')
+                if key.modifiers.contains(KeyModifiers::CONTROL) && !filtered.is_empty() =>
+            {
+                selected = (selected + 1).min(filtered.len() - 1);
+            }
+            KeyCode::Backspace => {
+                filter.pop();
+                selected = 0;
+            }
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                filter.clear();
+                selected = 0;
+            }
+            KeyCode::Esc => {
+                let _ = execute!(
+                    err,
+                    cursor::MoveToColumn(0),
+                    cursor::MoveUp(drawn_lines),
+                    terminal::Clear(terminal::ClearType::FromCursorDown)
+                );
+                return Err("cancelled".into());
+            }
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                let _ = execute!(
+                    err,
+                    cursor::MoveToColumn(0),
+                    cursor::MoveUp(drawn_lines),
+                    terminal::Clear(terminal::ClearType::FromCursorDown)
+                );
+                return Err("interrupted".into());
+            }
+            KeyCode::Enter => {
+                if let Some(chosen) = filtered.get(selected).copied() {
+                    let chosen = chosen.clone();
+                    let _ = execute!(
+                        err,
+                        cursor::MoveToColumn(0),
+                        cursor::MoveUp(drawn_lines),
+                        terminal::Clear(terminal::ClearType::FromCursorDown)
+                    );
+                    drop(_guard);
+                    eprintln!(
+                        "{} {} {}",
+                        style.label("images "),
+                        style.good(&chosen.id),
+                        style.dim(format!("({})", chosen.elf_summary()))
+                    );
+                    return Ok(chosen);
+                }
+            }
+            KeyCode::Char(ch)
+                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT) =>
+            {
+                filter.push(ch);
+                selected = 0;
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Where a command runs: the configuration, the backend choice, and in an
@@ -809,7 +1269,7 @@ fn execute(env: &mut Env, command: Commands) -> Result<u8, String> {
         Commands::Reset { keep_links, go } => reset(env, keep_links, go),
         Commands::Restart { keep_links } => reset(env, keep_links, true),
         Commands::Cores => cores(env),
-        Commands::Images => images(env),
+        Commands::Images { list, runs } => images(env, list, runs),
         Commands::Ram {
             location,
             args,
@@ -1360,10 +1820,24 @@ fn cores(env: &mut Env) -> Result<u8, String> {
 }
 
 /// `rvdbg images`: the images, where they come from, and their FDX links
-/// (open or closed when a probe answers).
-fn images(env: &mut Env) -> Result<u8, String> {
+/// (open or closed when a probe answers), or `--list` to discover all bundles.
+fn images(env: &mut Env, list_all: bool, include_runs: bool) -> Result<u8, String> {
     let config = env.config;
     let json = env.json;
+    let cwd = std::env::current_dir().unwrap_or_else(|_| config.root.clone());
+    if list_all
+        || (!config.has_file
+            && config.images_from == config::ImagesFrom::Default
+            && env.session.is_none())
+    {
+        return list_bundles(
+            config,
+            &cwd,
+            include_runs,
+            json,
+            !list_all && config.images_from == config::ImagesFrom::Default,
+        );
+    }
     let style = Style::stdout();
     let targets = link_targets(config, &config.fdx_symbol);
     let open: Option<Vec<bool>> = env
@@ -1865,14 +2339,32 @@ fn trace32_debug(config: &Config) -> Result<u8, String> {
 
 fn show_config(config: &Config, flag: Option<Backend>) -> Result<u8, String> {
     let style = Style::stdout();
-    println!("{} {}", style.label("config "), config.file.display());
-    for image in config.images() {
-        let status = if image.is_file() {
-            style.good("ok")
-        } else {
-            style.bad("MISSING")
-        };
-        println!("{} {status} {}", style.label("image  "), image.display());
+    if config.has_file {
+        println!("{} {}", style.label("config "), config.file.display());
+    } else {
+        println!(
+            "{} built-in SR6P6 defaults (root {})",
+            style.label("config "),
+            config.root.display()
+        );
+    }
+    if !config.has_file && config.images_from == config::ImagesFrom::Default {
+        println!(
+            "{} {}",
+            style.label("images "),
+            style.dim(
+                "auto-discovered on demand (run 'rvdbg images --list' or pass --images <name>)"
+            )
+        );
+    } else {
+        for image in config.images() {
+            let status = if image.is_file() {
+                style.good("ok")
+            } else {
+                style.bad("MISSING")
+            };
+            println!("{} {status} {}", style.label("image  "), image.display());
+        }
     }
     if let Some(openocd) = &config.openocd {
         println!(
@@ -2088,6 +2580,7 @@ mod tests {
     fn resolve_mem_location_prefixes_ad_for_resolved_addresses() {
         let config = config::Config {
             file: PathBuf::from("rvdbg.toml"),
+            has_file: true,
             root: PathBuf::from("."),
             program: String::new(),
             elf: PathBuf::from("nonexistent-el2.elf"),

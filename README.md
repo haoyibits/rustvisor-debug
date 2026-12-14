@@ -90,17 +90,17 @@ From source: `cargo install --path crates/rustvisor-debug`.
 ## Quick start
 
 ```sh
-cd ~/work/rustvisor-sdk      # the project root
-rvdbg init                   # writes rvdbg.toml with the SR6P6 defaults
-$EDITOR rvdbg.toml           # program, elf, extra_elf, ...
-rvdbg config                 # the images, the probe it found, the backend it picks
-rvdbg flash                  # program the images and run
+cd ~/work/rustvisor-sdk      # the project root (no rvdbg.toml required on SR6P6)
+rvdbg images --list          # auto-discovered deployments and build bundles
+rvdbg --images tour flash    # or: rvdbg -p flash (interactive bundle picker)
+rvdbg                        # full-screen TUI; opens the bundle picker on startup
 rvdbg vscode                 # or: rvdbg rustrover (TRACE32)
 ```
 
-Run the commands anywhere inside the project: like git, rvdbg finds the
-nearest `rvdbg.toml` in the current directory or a parent. `--config <path>`
-selects a file explicitly.
+On SR6P6, rvdbg works out of the box with built-in defaults and discovers
+flashable bundles from `deployment*.toml` and `target/`. Run `rvdbg init` only
+when you need an `rvdbg.toml` to override board or probe settings; `--config
+<path>` selects a file explicitly.
 
 Day to day:
 
@@ -125,7 +125,7 @@ Day to day:
 | `rustrover` | write `.run/TRACE32 Attach.run.xml` (LSP4IJ) | yes | — |
 | `status`, `halt`, `go` | run state; PC and CPSR when halted; stop; resume (`go` on a running core says so and succeeds) | yes | yes |
 | `cores` | each core's stop record (`RUSTVISOR_STOP_RECORDS`) and each image's FDX link, while the cores run | through `AD:` | through the MEM-AP |
-| `images` | the images, where they come from, their FDX link and whether it is open | yes | yes |
+| `images` | the images in use and their FDX links, or `--list` (`--runs`) for all auto-discovered bundles | yes | yes |
 | `fault` | AArch32 Hyp fault report | also `--trace [N]` | the same report; the core must be halted in Hyp mode |
 | `mem <addr\|symbol> [n]` | 32-bit words (supports `<image>:symbol+offset`) | yes | through the MEM-AP, symbols from the ELF |
 | `ram <addr\|symbol> [n]`, `ram … = v…` / `--write v…` | ordinary RAM in bulk while the cores run (never MMIO); accepts `<image_spec>:symbol+offset`, 4-char ASCII tags (`GOGO`/`DONE`), and shows ASCII beside words | through `AD:` | through the MEM-AP |
@@ -372,16 +372,18 @@ EXTRA_ELF="build/guest.elf build/other.elf" rvdbg flash
 EXTRA_ELF= rvdbg flash      # only elf; with TRACE32 the other images' sectors are erased
 ```
 
-`--images DIR` takes the images from a build directory instead of
-`rvdbg.toml`: `hypervisor` (or the only other ELF in it) as `elf`, then
-`guest0.elf`, `guest1.elf`, … in order as `extra_elf`. `DIR` can also be a
-short name discovered under `target/board-tests/` (like `inject-five`) or
-`latest` for the newest build. `rvdbg images` lists what a command would use
-and where it comes from.
+`--images NAME|DIR` selects an auto-discovered bundle (`deployment*.toml` short
+name like `tour` or `minimal-c`, a build bundle under `target/` like
+`inject-five` or `9-wire`, `latest` for the newest ready bundle, or an explicit
+directory path). `-p` / `--pick` opens an interactive filterable picker on the
+terminal, and `--elf FILE [--extra FILE...]` specifies arbitrary ELFs directly.
+`rvdbg images --list` (`--json`, `--runs`) lists all discovered bundles.
 
 ```sh
+rvdbg images --list
+rvdbg --images tour flash
 rvdbg --images inject-five flash
-rvdbg --images latest
+rvdbg -p flash
 ```
 
 ## Debugging from an IDE or GDB

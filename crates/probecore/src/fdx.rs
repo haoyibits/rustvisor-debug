@@ -39,6 +39,16 @@
 //! just read cannot undo a target write. The byte that makes a packet
 //! visible is in the last data word written; `hostindex` follows it.
 //!
+//! [`receive`] reads a channel's data in one bulk read while the target may
+//! be writing it, so the bytes are not all from one moment: a byte above
+//! the mark at `hostindex` was read after the mark, a byte below it before.
+//! The target writes a packet's bytes before its mark, so a packet above
+//! its mark is whole. A wrap is the exception: the target writes 0 at the
+//! start, then the wrap mark at its old index, and the read may hold the
+//! new wrap mark with the previous lap's first length byte. A wrap mark
+//! therefore only moves `hostindex` to 0, and the packet there comes from
+//! a fresh read.
+//!
 //! Ported from rustvisor-sdk's `tests/fdx` (`host.rs`), where the board
 //! runner used it first.
 
@@ -260,44 +270,48 @@ fn write_data(memory: &mut impl Memory, channel: u64, word: usize, bytes: &[u8])
 
 /// Takes the next packet from the channel from the target, if one is there.
 pub fn receive(memory: &mut impl Memory, channel: &Channel) -> Result<Option<Packet>> {
-    let image = Image::read(memory, channel)?;
-    match step(&image.data, image.header[HOSTINDEX] as usize)? {
-        Step::Empty => Ok(None),
-        Step::Moved(index) => {
-            image.release(memory, index)?;
-            Ok(None)
-        }
-        Step::Packet(packet, end) => {
-            image.release(memory, end)?;
-            Ok(Some(packet))
+    // A wrap mark only moves `hostindex` to 0; the packet there comes from
+    // a second read, made after the mark was seen (see [`step`]).
+    for _ in 0..2 {
+        let image = Image::read(memory, channel)?;
+        match step(&image.data, image.header[HOSTINDEX] as usize)? {
+            Step::Empty => return Ok(None),
+            Step::Moved(index) => image.release(memory, index)?,
+            Step::Packet(packet, end) => {
+                image.release(memory, end)?;
+                return Ok(Some(packet));
+            }
         }
     }
+    Ok(None)
 }
 
 /// What the reader finds at `hostindex` in a channel's data as read.
 enum Step {
     /// Nothing yet.
     Empty,
-    /// The target wrapped and has not written the packet at the start yet:
-    /// `hostindex` moves there.
+    /// The target wrapped: `hostindex` moves to the start.
     Moved(usize),
     /// A packet, and `hostindex` after it.
     Packet(Packet, usize),
 }
 
-fn step(data: &[u8], mut host: usize) -> Result<Step> {
+/// Reads the packet at `host` in `data`, one bulk read of the ring that the
+/// target may have written while it was made. The read is ascending, so of
+/// the bytes the target writes before the mark at `host`, only those above
+/// it are sure to be as new as the mark: the length bytes and payload of a
+/// packet are, `data[0]` behind a wrap mark is not. The target writes 0
+/// there before the wrap mark, but the read may have passed it earlier and
+/// hold the first length byte of the previous lap. So a wrap mark only
+/// moves `hostindex` to 0, and the next read looks there.
+fn step(data: &[u8], host: usize) -> Result<Step> {
     let size = data.len();
     if host >= size {
         return Err(Error::Corrupt);
     }
-    let mut mark = data[host];
+    let mark = data[host];
     if mark == WRAP {
-        host = 0;
-        mark = data[0];
-        if mark == 0 {
-            // The target wraps before it writes the packet at 0.
-            return Ok(Step::Moved(0));
-        }
+        return Ok(Step::Moved(0));
     }
     if mark == 0 {
         return Ok(Step::Empty);
@@ -328,6 +342,10 @@ mod tests {
     struct Ram {
         bytes: Vec<u8>,
         log: Vec<String>,
+        /// The target wraps during the next bulk read: `(split, old)`, the
+        /// read returns data bytes below `split` from before the wrap, the
+        /// rest from after it; the wrap mark goes at data index `old`.
+        wrap: Option<(usize, usize)>,
     }
 
     impl Ram {
@@ -335,6 +353,7 @@ mod tests {
             let mut ram = Ram {
                 bytes: vec![0; HEADER + size],
                 log: Vec::new(),
+                wrap: None,
             };
             ram.word(SIZE, size as u32);
             (ram, Channel { address: 0, size })
@@ -356,7 +375,19 @@ mod tests {
     impl Memory for Ram {
         fn read(&mut self, address: u64, length: usize) -> crate::Result<Vec<u8>> {
             let at = address as usize;
-            Ok(self.bytes[at..at + length].to_vec())
+            let before = self.bytes[at..at + length].to_vec();
+            let Some((split, old)) = self.wrap.take() else {
+                return Ok(before);
+            };
+            // The target's wrap (rustvisor-sdk `send_to_host`): 0 at the
+            // start, then the wrap mark at its old index.
+            self.data()[0] = 0;
+            self.data()[old] = WRAP;
+            self.word(TARGETINDEX, 0);
+            let split = HEADER + split - at;
+            let mut torn = before[..split].to_vec();
+            torn.extend_from_slice(&self.bytes[at + split..at + length]);
+            Ok(torn)
         }
         fn read_u32s(&mut self, address: u64, count: usize) -> crate::Result<Vec<u32>> {
             self.log.push(format!("read_u32s {address:#x} {count}"));
@@ -423,6 +454,40 @@ mod tests {
             receive(&mut ram, &channel),
             Ok(Some(Packet::Data(b"x".to_vec())))
         );
+    }
+
+    #[test]
+    fn a_wrap_seen_in_a_torn_read_does_not_take_the_old_start() {
+        // The previous lap: "ab" at 0, "cdef" at 3, all read; hostindex 8.
+        let (mut ram, channel) = Ram::channel(32);
+        ram.data()[..8].copy_from_slice(&[2, b'a', b'b', 4, b'c', b'd', b'e', b'f']);
+        ram.word(HOSTINDEX, 8);
+        ram.word(TARGETINDEX, 8);
+        // The target wraps while the debugger reads the ring upwards: the
+        // read has passed data[0] (still 2) but sees the wrap mark at 8.
+        ram.wrap = Some((4, 8));
+        assert_eq!(receive(&mut ram, &channel), Ok(None));
+        assert_eq!(ram.header(HOSTINDEX), 0);
+        // The target's next packet at the start is read whole.
+        ram.data()[..4].copy_from_slice(&[2, b'g', b'h', 0]);
+        assert_eq!(
+            receive(&mut ram, &channel),
+            Ok(Some(Packet::Data(b"gh".to_vec())))
+        );
+        assert_eq!(ram.header(HOSTINDEX), 3);
+    }
+
+    #[test]
+    fn a_wrap_mark_and_the_packet_at_the_start_come_in_one_receive() {
+        let (mut ram, channel) = Ram::channel(32);
+        ram.word(HOSTINDEX, 20);
+        ram.data()[20] = WRAP;
+        ram.data()[..3].copy_from_slice(&[1, b'x', 0]);
+        assert_eq!(
+            receive(&mut ram, &channel),
+            Ok(Some(Packet::Data(b"x".to_vec())))
+        );
+        assert_eq!(ram.header(HOSTINDEX), 2);
     }
 
     #[test]

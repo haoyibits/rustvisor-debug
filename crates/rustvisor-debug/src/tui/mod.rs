@@ -14,6 +14,7 @@ mod complete;
 mod composer;
 mod fdx_view;
 mod logo;
+mod selection;
 mod surface;
 mod theme;
 mod transcript;
@@ -26,7 +27,8 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError
 use std::time::{Duration, Instant};
 
 use crossterm::event::{
-    self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind,
+    self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
+    MouseEventKind,
 };
 use probecore::output::{self, Line as Output};
 use ratatui::buffer::Buffer;
@@ -274,6 +276,19 @@ struct Running {
     cancelling: bool,
 }
 
+const SHORTCUTS: &[(&str, &str)] = &[
+    ("Tab / →", "Complete / accept suggestion"),
+    ("Ctrl+R", "Search history · Tab edit · Enter run"),
+    ("Ctrl+J", "New line · Ctrl+W delete word"),
+    ("Shift+Tab / F6", "Switch command and FDX input"),
+    ("Ctrl+O", "Toggle FDX · !cmd runs rvdbg"),
+    ("PgUp / PgDn", "Scroll · End follows output"),
+    ("Ctrl+G", "Withdraw queued command"),
+    ("Ctrl+C", "Interrupt command or clear input"),
+    ("Alt+F", "Switch fullscreen and inline"),
+    ("Ctrl+D twice", "Close FDX or exit on empty input"),
+];
+
 struct Popup {
     title: String,
     items: Vec<Candidate>,
@@ -330,6 +345,10 @@ struct App {
     stop_alert: Option<String>,
     spinner_frame: usize,
     last_fdx_rect: Rect,
+    last_transcript_rect: Rect,
+    menu_rows: Rect,
+    shortcuts: bool,
+    selection: selection::Selection,
 }
 
 impl App {
@@ -386,6 +405,10 @@ impl App {
             stop_alert: None,
             spinner_frame: 0,
             last_fdx_rect: Rect::default(),
+            last_transcript_rect: Rect::default(),
+            menu_rows: Rect::default(),
+            shortcuts: false,
+            selection: selection::Selection::default(),
         }
     }
 
@@ -585,18 +608,70 @@ impl App {
         Ok(())
     }
 
-    fn handle_mouse(&mut self, mouse: MouseEvent, surface_mode: ScreenMode) {
-        if surface_mode != ScreenMode::Fullscreen {
+    fn handle_mouse(&mut self, mouse: MouseEvent, surface: &mut Surface) {
+        if surface.mode() != ScreenMode::Fullscreen {
             return;
         }
-        let over_fdx = self.fdx.active
-            && !self.last_fdx_rect.is_empty()
-            && mouse.column >= self.last_fdx_rect.x
-            && mouse.column < self.last_fdx_rect.right()
-            && mouse.row >= self.last_fdx_rect.y
-            && mouse.row < self.last_fdx_rect.bottom();
+        let (x, y) = (mouse.column, mouse.row);
+        let over_menu = self.menu_rows.contains((x, y).into());
+        if over_menu
+            && matches!(
+                mouse.kind,
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+            )
+        {
+            self.selection.cancel();
+            let up = mouse.kind == MouseEventKind::ScrollUp;
+            if let Some(picker) = &mut self.picker {
+                if up {
+                    picker.move_up();
+                } else {
+                    picker.move_down();
+                }
+            } else if let Some(popup) = &mut self.popup {
+                if up {
+                    popup.move_up();
+                } else {
+                    popup.move_down();
+                }
+            }
+            return;
+        }
+        let over_fdx = self.last_fdx_rect.contains((x, y).into());
         match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.selection
+                    .start(x, y, self.last_transcript_rect, self.last_fdx_rect)
+            }
+            MouseEventKind::Drag(MouseButton::Left) => self.selection.extend(x, y),
+            MouseEventKind::Up(MouseButton::Left) => {
+                let click = over_menu && self.selection.is_click(x, y);
+                if let Some(text) = self.selection.finish(x, y) {
+                    self.set_toast(
+                        surface
+                            .copy_selection(&text)
+                            .unwrap_or("Copy failed · /mouse for native selection"),
+                    );
+                }
+                if click {
+                    let row = usize::from(y - self.menu_rows.y);
+                    let last = usize::from(self.menu_rows.height - 1);
+                    if let Some(picker) = &mut self.picker {
+                        let index = picker.selected.saturating_sub(last) + row;
+                        if index < picker.items.len() {
+                            picker.selected = index;
+                        }
+                    } else if let Some(popup) = &self.popup {
+                        let index = popup.selected.saturating_sub(last) + row;
+                        if let Some(item) = popup.items.get(index).cloned() {
+                            self.popup = None;
+                            self.apply_candidate(&item, false);
+                        }
+                    }
+                }
+            }
             MouseEventKind::ScrollUp => {
+                self.selection.cancel();
                 if over_fdx {
                     self.fdx.scroll_up(3);
                 } else {
@@ -604,6 +679,7 @@ impl App {
                 }
             }
             MouseEventKind::ScrollDown => {
+                self.selection.cancel();
                 if over_fdx {
                     self.fdx.scroll_down(3);
                 } else {
@@ -621,11 +697,40 @@ impl App {
         requests: &mpsc::Sender<Request>,
         surface: &mut Surface,
     ) -> Result<bool, String> {
+        self.selection.cancel();
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
 
         // Global shortcuts that work regardless of composer mode (outside RTT raw passthrough).
         if self.rtt.is_none() {
+            if key.code == KeyCode::F(1) {
+                self.shortcuts = !self.shortcuts;
+                return Ok(false);
+            }
+            // Do not confirm an item hidden behind the shortcut list.
+            if std::mem::take(&mut self.shortcuts)
+                && matches!(key.code, KeyCode::Esc | KeyCode::Enter)
+            {
+                return Ok(false);
+            }
+            if self.picker.is_some() {
+                return self.handle_picker_key(key, interrupted, requests);
+            }
+            if ctrl
+                && key.code == KeyCode::Char('g')
+                && self.active_composer().search.is_none()
+                && let Some(queued) = self.queued_command.take()
+            {
+                if self.composer.is_empty() && self.composer.search.is_none() {
+                    self.composer.set_text(queued);
+                    self.mode = InputMode::Command;
+                    self.popup = None;
+                    self.set_toast("Queue cleared · command ready to edit");
+                } else {
+                    self.set_toast("Queue cleared · kept your draft");
+                }
+                return Ok(false);
+            }
             if alt && matches!(key.code, KeyCode::Char('f' | 'F')) {
                 let next = match surface.mode() {
                     ScreenMode::Fullscreen => ScreenMode::Inline,
@@ -676,37 +781,40 @@ impl App {
             }
         }
 
-        // Interactive picker modal (`/images`, `/backend`, `/fdx`).
-        if self.picker.is_some() {
-            return self.handle_picker_key(key, interrupted, requests);
-        }
-
         // Scroll keys in Fullscreen or expanded FDX drawer.
         match key.code {
             KeyCode::PageUp => {
                 if self.mode != InputMode::Command && self.fdx.active {
                     self.fdx.scroll_up(8);
-                } else {
-                    self.transcript.scroll_up(10);
+                } else if surface.mode() == ScreenMode::Fullscreen {
+                    self.transcript.scroll_up(usize::from(
+                        self.last_transcript_rect.height.saturating_sub(1).max(1),
+                    ));
                 }
                 return Ok(false);
             }
             KeyCode::PageDown => {
                 if self.mode != InputMode::Command && self.fdx.active {
                     self.fdx.scroll_down(8);
-                } else {
-                    self.transcript.scroll_down(10);
+                } else if surface.mode() == ScreenMode::Fullscreen {
+                    self.transcript.scroll_down(usize::from(
+                        self.last_transcript_rect.height.saturating_sub(1).max(1),
+                    ));
                 }
                 return Ok(false);
             }
             KeyCode::Home if ctrl => {
-                self.transcript.scroll_to_top();
+                if self.mode != InputMode::Command && self.fdx.active {
+                    self.fdx.scroll_up(usize::MAX);
+                } else if surface.mode() == ScreenMode::Fullscreen {
+                    self.transcript.scroll_to_top();
+                }
                 return Ok(false);
             }
             KeyCode::End
                 if ctrl
                     || (self.active_composer().is_empty()
-                        && self.transcript.scroll_offset() > 0) =>
+                        && (self.transcript.scroll_offset() > 0 || self.fdx.scrolled())) =>
             {
                 self.transcript.scroll_to_bottom();
                 self.fdx.scroll_to_bottom();
@@ -735,7 +843,7 @@ impl App {
                     let chosen = popup.chosen().cloned();
                     self.popup = None;
                     if let Some(cand) = chosen {
-                        self.apply_candidate(&cand, false, interrupted, requests, surface)?;
+                        self.apply_candidate(&cand, false);
                     }
                     return Ok(false);
                 }
@@ -761,6 +869,7 @@ impl App {
                                 return Ok(false);
                             }
                             if is_slash && cand.run_on_enter {
+                                self.composer.record_history(&cand.insert);
                                 self.composer.clear();
                                 return self.execute_submitted_command(
                                     cand.insert,
@@ -769,7 +878,7 @@ impl App {
                                     surface,
                                 );
                             }
-                            self.apply_candidate(&cand, true, interrupted, requests, surface)?;
+                            self.apply_candidate(&cand, true);
                         }
                         return Ok(false);
                     }
@@ -800,20 +909,20 @@ impl App {
             }
         }
 
-        if key.code == KeyCode::Tab && key.modifiers.is_empty() {
-            self.trigger_tab_complete(interrupted, requests, surface)?;
+        if key.code == KeyCode::Tab
+            && key.modifiers.is_empty()
+            && self.active_composer().search.is_none()
+        {
+            self.trigger_tab_complete();
             return Ok(false);
         }
 
         if key.code == KeyCode::Esc && self.active_composer().search.is_none() {
-            if self.running.as_ref().is_some_and(|r| r.cancellable) {
-                interrupted.store(true, Ordering::SeqCst);
-                if let Some(running) = &mut self.running {
-                    running.cancelling = true;
-                }
-            } else if !self.active_composer().is_empty() {
+            if !self.active_composer().is_empty() {
                 self.active_composer_mut().clear();
                 self.slash_dismissed = false;
+            } else if self.running.as_ref().is_some_and(|r| r.cancellable) {
+                self.set_toast("Ctrl+C to interrupt the running command");
             }
             return Ok(false);
         }
@@ -823,6 +932,7 @@ impl App {
         match action {
             ComposerAction::None => {}
             ComposerAction::Changed => {
+                self.toast = None;
                 self.slash_dismissed = false;
                 self.refresh_slash_popup();
             }
@@ -908,17 +1018,17 @@ impl App {
             }
             KeyCode::Enter => {
                 let chosen = picker.chosen().cloned();
+                if chosen.is_none() {
+                    return Ok(false);
+                }
                 self.picker = None;
                 if let Some(item) = chosen {
                     if item.command == "/fdx-close" {
                         requests
                             .send(Request::FdxClose)
                             .map_err(|_| "debug session worker stopped".to_string())?;
-                    } else if self.running.is_some() {
-                        self.queued_command = Some(item.command);
-                        self.set_toast("Queued until current command finishes");
                     } else {
-                        self.dispatch_command(item.command, interrupted, requests)?;
+                        return self.submit_or_queue(item.command, interrupted, requests);
                     }
                 }
             }
@@ -1078,15 +1188,7 @@ impl App {
         }
     }
 
-    fn trigger_tab_complete(
-        &mut self,
-        interrupted: &AtomicBool,
-        requests: &mpsc::Sender<Request>,
-        surface: &mut Surface,
-    ) -> Result<(), String> {
-        if self.active_composer().search.is_some() {
-            return Ok(());
-        }
+    fn trigger_tab_complete(&mut self) {
         let candidates = if self.mode == InputMode::Command {
             let links = self.fdx.link_names();
             complete::command_tab_candidates(
@@ -1118,7 +1220,7 @@ impl App {
             0 => self.popup = None,
             1 => {
                 let only = candidates.into_iter().next().unwrap();
-                self.apply_candidate(&only, false, interrupted, requests, surface)?;
+                self.apply_candidate(&only, false);
             }
             _ => {
                 let is_slash = self.mode == InputMode::Command
@@ -1139,17 +1241,9 @@ impl App {
                 });
             }
         }
-        Ok(())
     }
 
-    fn apply_candidate(
-        &mut self,
-        cand: &Candidate,
-        from_enter: bool,
-        _interrupted: &AtomicBool,
-        _requests: &mpsc::Sender<Request>,
-        _surface: &mut Surface,
-    ) -> Result<(), String> {
+    fn apply_candidate(&mut self, cand: &Candidate, from_enter: bool) {
         let mut replacement = cand.insert.clone();
         if (cand.add_space || (from_enter && !replacement.ends_with('/')))
             && !replacement.ends_with(' ')
@@ -1171,7 +1265,6 @@ impl App {
             self.slash_dismissed = false;
             self.refresh_slash_popup();
         }
-        Ok(())
     }
 
     fn execute_submitted_command(
@@ -1207,7 +1300,7 @@ impl App {
             "mouse" => {
                 let on = surface.toggle_mouse().map_err(io_error)?;
                 self.set_toast(if on {
-                    "Mouse scroll capture: on (hold Option/Shift to select)"
+                    "Mouse capture: on (drag to copy)"
                 } else {
                     "Mouse scroll capture: off (native mouse selection active)"
                 });
@@ -1283,8 +1376,17 @@ impl App {
         requests: &mpsc::Sender<Request>,
     ) -> Result<bool, String> {
         if self.running.is_some() {
-            self.queued_command = Some(text);
-            self.set_toast("Command queued — will run when current step finishes");
+            if self.queued_command.is_some() {
+                if self.mode == InputMode::Command && self.composer.is_empty() {
+                    self.composer.set_text(text);
+                } else if self.mode != InputMode::Command && self.fdx_composer.is_empty() {
+                    self.fdx_composer.set_text(format!("!{text}"));
+                }
+                self.set_toast("Queue full · Ctrl+G removes queued command");
+            } else {
+                self.queued_command = Some(text);
+                self.set_toast("Queued · Ctrl+G to withdraw");
+            }
             return Ok(false);
         }
         self.dispatch_command(text, interrupted, requests)?;
@@ -1307,6 +1409,9 @@ impl App {
     }
 
     fn overlay_height(&self) -> u16 {
+        if self.shortcuts {
+            return SHORTCUTS.len() as u16 + 2;
+        }
         if let Some(picker) = &self.picker {
             return (picker.items.len().clamp(1, POPUP_MAX_ROWS) as u16) + 2;
         }
@@ -1322,7 +1427,11 @@ impl App {
             return;
         }
         let buf = frame.buffer_mut();
+        if self.selection.paint(buf) {
+            return;
+        }
         let cursor = self.render_fullscreen_into(area, buf);
+        self.selection.remember(buf);
         if let Some((cx, cy)) = cursor {
             frame.set_cursor_position((cx, cy));
         }
@@ -1330,14 +1439,15 @@ impl App {
 
     fn render_fullscreen_into(&mut self, area: Rect, buf: &mut Buffer) -> Option<(u16, u16)> {
         self.last_fdx_rect = Rect::default();
+        self.last_transcript_rect = Rect::default();
         let mut y = area.y;
         let mut bottom = area.bottom();
 
-        // 1. Top header bar (1 row + subtle 1-row divider when height >= 8).
+        // Short terminals need the extra row for output.
         if bottom > y + 4 {
             self.render_header_bar(Rect::new(area.x, y, area.width, 1), buf);
             y += 1;
-            if bottom > y + 6 {
+            if area.height >= 22 {
                 Line::styled("─".repeat(usize::from(area.width)), self.theme.dim())
                     .render(Rect::new(area.x, y, area.width, 1), buf);
                 y += 1;
@@ -1359,7 +1469,20 @@ impl App {
         bottom = bottom.saturating_sub(composer_h);
         let composer_rect = Rect::new(area.x, bottom, area.width, composer_h);
 
-        let overlay_h = self.overlay_height().min(bottom.saturating_sub(y));
+        // A short completion list should leave both the transcript and the
+        // latest packet visible. Modal pickers and help may use the full area.
+        let available = bottom.saturating_sub(y);
+        let menu_limit = if !self.shortcuts && self.picker.is_none() {
+            let reserve = if self.fdx.active && !wide_split {
+                (available / 2 + 1).clamp(6, 8)
+            } else {
+                3
+            };
+            available.saturating_sub(reserve).max(3).min(available)
+        } else {
+            available
+        };
+        let overlay_h = self.overlay_height().min(menu_limit);
         bottom = bottom.saturating_sub(overlay_h);
         let overlay_rect = Rect::new(area.x, bottom, area.width, overlay_h);
 
@@ -1372,7 +1495,13 @@ impl App {
         let activity_rect = Rect::new(area.x, bottom, area.width, activity_h);
 
         let fdx_drawer_h = if self.fdx.active && !wide_split {
-            self.fdx.drawer_height().min(bottom.saturating_sub(y))
+            let remaining = bottom.saturating_sub(y);
+            let budget = if self.mode == InputMode::Command || remaining <= 8 {
+                remaining / 2
+            } else {
+                remaining.saturating_sub(remaining / 3)
+            };
+            self.fdx.drawer_height().min(budget.max(3)).min(remaining)
         } else {
             0
         };
@@ -1431,7 +1560,16 @@ impl App {
         if !activity_rect.is_empty() {
             self.render_activity(activity_rect, buf);
         }
+        self.menu_rows = Rect::default();
         if !overlay_rect.is_empty() {
+            if !self.shortcuts && overlay_rect.width > 2 && overlay_rect.height > 2 {
+                self.menu_rows = Rect::new(
+                    overlay_rect.x + 1,
+                    overlay_rect.y + 1,
+                    overlay_rect.width - 2,
+                    overlay_rect.height - 2,
+                );
+            }
             self.render_overlay(overlay_rect, buf);
         }
         let cursor = self.render_composer(composer_rect, buf);
@@ -1488,27 +1626,47 @@ impl App {
                 cell.set_style(bg);
             }
         }
-        let mut right = self.status.images_summary.clone();
-        if let Some(port) = &self.status.port_summary {
-            right.push_str(" · ");
-            right.push_str(port);
-        }
-        right.push(' ');
         let total = usize::from(area.width);
-        let right_w = right.width();
-        let prefix = format!(" ◈ rvdbg {} · ", env!("CARGO_PKG_VERSION"));
-        let avail_path = total.saturating_sub(prefix.width() + right_w + 2);
-        let left_path = truncate_left(&short_path(&self.status.config_path), avail_path);
         let mut spans = vec![
             Span::styled(" ◈", self.theme.rust_brand().patch(bg)),
             Span::styled(" rvdbg ", self.theme.prompt_command().patch(bg)),
-            Span::styled(
+        ];
+        if total >= 68 {
+            spans.push(Span::styled(
                 format!("{} ", env!("CARGO_PKG_VERSION")),
                 self.theme.dim().patch(bg),
-            ),
-            Span::styled("· ", self.theme.dim().patch(bg)),
-            Span::styled(left_path, self.theme.plain().patch(bg)),
-        ];
+            ));
+        }
+        let brand: usize = spans.iter().map(|s| s.content.width()).sum();
+        let port = self
+            .status
+            .port_summary
+            .as_deref()
+            .filter(|p| total >= brand + p.width() + 16)
+            .map(|p| format!(" · {p}"))
+            .unwrap_or_default();
+        let images = truncate_left(
+            &self.status.images_summary,
+            total.saturating_sub(brand + port.width() + 2),
+        );
+        let right = format!("{images}{port} ");
+        let right_w = right.width();
+        let avail_path = total.saturating_sub(brand + right_w + 4);
+        if avail_path >= 12 {
+            let path = &self.status.config_path;
+            let path = if let Some(parent) = path.parent().and_then(|dir| dir.file_name())
+                && let Some(file) = path.file_name()
+            {
+                format!("{}/{}", parent.to_string_lossy(), file.to_string_lossy())
+            } else {
+                path.display().to_string()
+            };
+            spans.push(Span::styled("· ", self.theme.dim().patch(bg)));
+            spans.push(Span::styled(
+                truncate_left(&path, avail_path.min(48)),
+                self.theme.plain().patch(bg),
+            ));
+        }
         let left_w: usize = spans.iter().map(|s| s.content.width()).sum();
         if left_w + right_w < total {
             spans.push(Span::styled(" ".repeat(total - left_w - right_w), bg));
@@ -1519,6 +1677,12 @@ impl App {
 
     fn render_transcript(&mut self, area: Rect, buf: &mut Buffer) {
         let content_w = usize::from(area.width.saturating_sub(2)).max(1);
+        self.last_transcript_rect = Rect::new(
+            area.x + 1,
+            area.y,
+            area.width.saturating_sub(2),
+            area.height,
+        );
         let height = usize::from(area.height);
         let (rows, total, scroll) = self.transcript.visible_rows(content_w, height, self.theme);
         for (idx, line) in rows.into_iter().enumerate() {
@@ -1598,13 +1762,37 @@ impl App {
     }
 
     fn render_overlay(&self, area: Rect, buf: &mut Buffer) {
+        if self.shortcuts {
+            let block = Block::default()
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .border_style(self.theme.dim())
+                .title(Span::styled(" Keyboard shortcuts ", self.theme.bold()))
+                .title_bottom(" F1 / Esc close ");
+            let lines = SHORTCUTS
+                .iter()
+                .map(|(key, action)| {
+                    Line::from(vec![
+                        Span::styled(format!(" {key:<16}"), self.theme.cyan()),
+                        Span::raw(*action),
+                    ])
+                })
+                .collect::<Vec<_>>();
+            Paragraph::new(lines).block(block).render(area, buf);
+            return;
+        }
         if let Some(picker) = &self.picker {
             let count = if picker.items.is_empty() {
                 " 0 / 0 ".to_string()
             } else {
                 format!(" {} / {} ", picker.selected + 1, picker.items.len())
             };
-            let title = if picker.filterable {
+            let title = if picker.filterable && !picker.filter.is_empty() && area.width < 54 {
+                format!(
+                    " filter: {}▌ ",
+                    truncate_left(&picker.filter, usize::from(area.width.saturating_sub(23)))
+                )
+            } else if picker.filterable {
                 if picker.filter.is_empty() {
                     format!(" {} (type to filter) ", picker.title)
                 } else {
@@ -1613,7 +1801,9 @@ impl App {
             } else {
                 format!(" {} ", picker.title)
             };
-            let hint = if picker.filterable {
+            let hint = if area.width < 54 {
+                " ↑↓ move · Enter select · Esc "
+            } else if picker.filterable {
                 " ↑↓ move · type filter · Enter select · Esc close "
             } else {
                 " Enter select · Esc close "
@@ -1656,11 +1846,17 @@ impl App {
             let shown_max = usize::from(area.height.saturating_sub(2)).min(POPUP_MAX_ROWS);
             let total = popup.items.len();
             let count = format!(" {} / {} ", (popup.selected + 1).min(total), total);
-            let hint = if popup.is_slash {
+            let hint = if area.width < 54 {
+                if popup.is_slash {
+                    " Enter run/fill · Tab fill "
+                } else {
+                    " ↑↓ select · Tab fill "
+                }
+            } else if popup.is_slash {
                 " Enter run/fill · Tab fill · Esc close "
             } else if popup.user_navigated {
                 " Enter / Tab fill · Esc close "
-            } else if self.mode != InputMode::Command {
+            } else if self.mode != InputMode::Command && !self.fdx_composer.text.starts_with('!') {
                 " Tab fill · ↑↓ select · Enter send · Esc "
             } else {
                 " Tab fill · ↑↓ select · Enter run · Esc "
@@ -1708,16 +1904,13 @@ impl App {
             )
         } else if self.mode != InputMode::Command {
             let label = match self.mode {
-                InputMode::FdxAll => format!(
-                    " fdx:all ({}) · @guest or :to · !cmd runs rvdbg ",
-                    self.fdx.target
-                ),
-                InputMode::FdxSingle => format!(" fdx:{} · !cmd runs rvdbg ", self.fdx.target),
+                InputMode::FdxAll => format!(" fdx:all · {} · @guest / :to ", self.fdx.target),
+                InputMode::FdxSingle => format!(" fdx:{} ", self.fdx.target),
                 InputMode::Command => unreachable!(),
             };
             (
                 label,
-                format!("{} › ", self.fdx.target),
+                "› ".to_string(),
                 self.theme.prompt_fdx(),
                 self.theme.border_fdx(self.running.is_none()),
             )
@@ -1740,7 +1933,7 @@ impl App {
         let mut block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(border_style)
+            .border_style(self.theme.dim())
             .title(Span::styled(title, border_style));
 
         let inner = if area.height >= 3 && area.width >= 8 {
@@ -1832,7 +2025,7 @@ impl App {
             Line::from(spans).render(row, buf);
         }
 
-        if is_rtt || self.picker.is_some() {
+        if is_rtt || self.picker.is_some() || self.shortcuts {
             return None;
         }
         let cx = (inner.x + 1 + prompt_w + vis.cursor_col).min(inner.right().saturating_sub(1));
@@ -1877,7 +2070,11 @@ impl App {
             ));
         }
 
-        let right_text = if let Some(toast) = self.active_toast() {
+        let right_text = if self.shortcuts {
+            "F1 / Esc close".to_string()
+        } else if self.active_composer().search.is_some() && self.picker.is_none() {
+            "Ctrl+R next · Tab edit · Enter run · Esc back".to_string()
+        } else if let Some(toast) = self.active_toast() {
             toast.to_string()
         } else if self.composer.quit_pending() || self.fdx_composer.quit_pending() {
             "Press Ctrl+D again to confirm".to_string()
@@ -1886,13 +2083,17 @@ impl App {
         } else if self.mode != InputMode::Command {
             "⇧Tab rvdbg · Ctrl+O layout · !cmd run · :q close".to_string()
         } else if self.running.is_some() {
-            "Enter queue · Ctrl+C interrupt".to_string()
+            if self.queued_command.is_some() {
+                "Ctrl+G withdraw · Ctrl+C interrupt".to_string()
+            } else {
+                "Enter queue · Ctrl+C interrupt".to_string()
+            }
         } else {
             let mode_hint = match screen {
                 ScreenMode::Fullscreen => "Alt+F inline",
                 ScreenMode::Inline => "Alt+F full",
             };
-            format!("Tab commands · ⇧Tab fdx · {mode_hint}")
+            format!("Tab commands · ⇧Tab fdx · {mode_hint} · F1 help")
         };
 
         let left_w: usize = left.iter().map(|s| s.content.width()).sum();
@@ -1902,19 +2103,31 @@ impl App {
         } else {
             self.theme.dim()
         };
-        let compact_fallback = if self.active_toast().is_some()
+        let compact_fallback = if self.shortcuts {
+            Some("Esc close")
+        } else if self.active_composer().search.is_some() {
+            Some("Tab edit · Esc back")
+        } else if self.active_toast().is_some()
             || self.composer.quit_pending()
             || self.fdx_composer.quit_pending()
             || self.rtt.is_some()
         {
             None
         } else if self.mode != InputMode::Command {
-            Some("⇧Tab rvdbg · Ctrl+O · :q")
+            Some(if width < 60 {
+                "⇧Tab rvdbg"
+            } else {
+                "⇧Tab rvdbg · Ctrl+O · :q"
+            })
         } else if self.running.is_some() {
             Some("Ctrl+C stop")
         } else {
-            Some("Tab · ⇧Tab")
+            Some("Tab commands · F1 help")
         };
+        if left_w + right_text.width() + 3 > width && compact_fallback.is_none() {
+            Line::styled(format!(" {right_text}"), right_style).render(area, buf);
+            return;
+        }
         let chosen = if left_w + right_text.width() + 3 <= width {
             Some(right_text.as_str())
         } else {
@@ -1942,8 +2155,14 @@ fn render_popup_row(
         return;
     }
     let width = usize::from(row.width);
-    let col_w = 18usize.min(width / 2);
-    let label_pad = format!("{label:<col_w$}");
+    let usable = width.saturating_sub(4);
+    let col_w = (width / 4)
+        .clamp(10, 18)
+        .max(label.width())
+        .min(usable * 2 / 3);
+    let mut label_pad = truncate_left(label, col_w);
+    label_pad.push_str(&" ".repeat(col_w.saturating_sub(label_pad.width())));
+    let detail = ansi::truncate_right(detail, usable.saturating_sub(col_w));
     let (marker, marker_style, name_style, desc_style, bg_style) = if selected {
         (
             " › ",
@@ -1976,7 +2195,7 @@ fn render_popup_row(
         Span::styled(marker, marker_style),
         Span::styled(label_pad, name_style),
         Span::styled(" ", desc_style),
-        Span::styled(detail.to_string(), desc_style),
+        Span::styled(detail, desc_style),
     ]);
     Paragraph::new(line).render(row, buf);
 }
@@ -1997,15 +2216,6 @@ fn parse_progress(raw: &str) -> Option<(usize, String)> {
         format!("{phase} · {after_pct}")
     };
     Some((pct.min(100), summary))
-}
-
-fn short_path(path: &std::path::Path) -> String {
-    if let Ok(home) = std::env::var("HOME")
-        && let Ok(rel) = path.strip_prefix(&home)
-    {
-        return format!("~/{}", rel.display());
-    }
-    path.display().to_string()
 }
 
 fn truncate_left(text: &str, max_width: usize) -> String {
@@ -2164,8 +2374,11 @@ fn event_loop(
             {
                 return Ok(0);
             }
+            // Mouse capture also reports passive movement. No hover state
+            // changes, so avoid rewrapping the entire transcript on each cell.
+            Event::Mouse(mouse) if mouse.kind == MouseEventKind::Moved => dirty = false,
             Event::Mouse(mouse) => {
-                app.handle_mouse(mouse, surface.mode());
+                app.handle_mouse(mouse, &mut surface);
             }
             Event::Paste(text)
                 if !app
@@ -2173,6 +2386,8 @@ fn event_loop(
                     .as_ref()
                     .is_some_and(|running| running.cancelling) =>
             {
+                app.selection.cancel();
+                app.shortcuts = false;
                 if let Some(rtt_tx) = &app.rtt {
                     for chunk in text.into_bytes().chunks(4096) {
                         if rtt_tx.try_send(chunk.to_vec()).is_err() {
@@ -2180,12 +2395,17 @@ fn event_loop(
                         }
                     }
                 } else {
+                    if let Some(picker) = &mut app.picker {
+                        picker.paste_filter(&text);
+                        continue;
+                    }
+                    app.slash_dismissed = false;
                     app.active_composer_mut().paste(&text);
                     app.refresh_slash_popup();
                 }
             }
             Event::Resize(w, h) if w > 0 && h > 0 => {
-                // Redraws cleanly on next iteration.
+                app.selection.cancel();
             }
             _ => {}
         }

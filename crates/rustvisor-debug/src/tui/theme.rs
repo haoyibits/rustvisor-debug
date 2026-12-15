@@ -179,14 +179,15 @@ impl Theme {
     }
 
     pub(super) fn pill_style(self, target_state: &str) -> (char, Style) {
-        if target_state.contains("running") {
+        if target_state.contains("not-running") {
+            ('○', self.red())
+        } else if target_state.contains("running") {
             ('●', self.green())
         } else if target_state.contains("halted") {
             ('●', self.yellow())
         } else if target_state.contains("no probe")
             || target_state.contains("lost")
             || target_state.contains("no-PowerView")
-            || target_state.contains("not-running")
         {
             ('○', self.red())
         } else if target_state.contains("Detecting") || target_state.contains("Connecting") {

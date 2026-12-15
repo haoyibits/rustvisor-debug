@@ -10,8 +10,9 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Widget;
 
-use super::ansi;
+use super::ansi::{self, truncate_right};
 use super::theme::Theme;
+use unicode_width::UnicodeWidthStr;
 
 const MAX_FDX_LINES: usize = 1000;
 pub(super) const WIDE_SPLIT_MIN_WIDTH: u16 = 100;
@@ -39,6 +40,7 @@ pub(super) struct FdxView {
     pub unread: usize,
     lines: VecDeque<Line<'static>>,
     scroll: usize,
+    wrap_width: usize,
 }
 
 impl FdxView {
@@ -53,6 +55,7 @@ impl FdxView {
             unread: 0,
             lines: VecDeque::new(),
             scroll: 0,
+            wrap_width: 0,
         }
     }
 
@@ -99,13 +102,15 @@ impl FdxView {
             if self.lines.len() >= MAX_FDX_LINES {
                 self.lines.pop_front();
             }
+            if self.scrolled() {
+                self.scroll = self
+                    .scroll
+                    .saturating_add(ansi::wrap_line(&styled, self.wrap_width, 1).len());
+            }
             self.lines.push_back(styled);
             if !focused && !self.expanded {
                 self.unread = self.unread.saturating_add(1);
             }
-        }
-        if self.scroll > 0 {
-            self.scroll = self.scroll.saturating_add(1);
         }
     }
 
@@ -132,6 +137,10 @@ impl FdxView {
         let total = self.links.len();
         let open = self.links.iter().filter(|l| l.open).count();
         (open, total)
+    }
+
+    pub(super) fn scrolled(&self) -> bool {
+        self.scroll > 0
     }
 
     pub(super) fn scroll_up(&mut self, rows: usize) {
@@ -167,29 +176,31 @@ impl FdxView {
             return;
         }
         let width = usize::from(area.width);
-        let toggle_hint = if self.expanded {
+        let toggle_hint = if self.scrolled() {
+            "End live · Ctrl+O".to_string()
+        } else if self.expanded {
             "Ctrl+O collapse".to_string()
         } else if self.unread > 0 {
             format!("Ctrl+O expand (+{})", self.unread)
         } else {
             "Ctrl+O expand".to_string()
         };
-        let hint_reserve = toggle_hint.len() + 2;
+        let hint_reserve = toggle_hint.width() + 2;
         let max_left = width.saturating_sub(hint_reserve);
 
         // Header line: link state indicators + always-visible toggle hint.
         let mut header = Vec::new();
         let mut used = 0usize;
-        let title = " FDX ";
+        let title = if focused { " › FDX " } else { " FDX " };
         header.push(Span::styled(
             title,
             if focused {
-                theme.prompt_fdx()
+                theme.magenta()
             } else {
                 theme.bold()
             },
         ));
-        used += title.len();
+        used += title.width();
 
         if let Some(cmd) = paused_by {
             let text = truncate_right(&format!("· Paused ({cmd}) "), max_left.saturating_sub(used));
@@ -197,7 +208,13 @@ impl FdxView {
             header.push(Span::styled(text, theme.yellow()));
         } else if !self.links.is_empty() {
             let mut hidden = 0usize;
-            for (idx, link) in self.links.iter().enumerate() {
+            // Keep the destination visible even if other links overflow.
+            let links = self
+                .links
+                .iter()
+                .filter(|l| l.name == self.target)
+                .chain(self.links.iter().filter(|l| l.name != self.target));
+            for (idx, link) in links.enumerate() {
                 let pill_w = 2 + unicode_width::UnicodeWidthStr::width(link.name.as_str()) + 2;
                 let remaining_after = self.links.len() - idx - 1;
                 let overflow_reserve = if remaining_after > 0 { 5 } else { 0 };
@@ -211,7 +228,7 @@ impl FdxView {
                     ("○ ", theme.dim())
                 };
                 let name_style = if link.name == self.target && focused {
-                    theme.prompt_fdx()
+                    theme.magenta()
                 } else if link.open {
                     theme.plain()
                 } else {
@@ -232,8 +249,8 @@ impl FdxView {
             header.push(Span::styled(text, theme.dim()));
         }
 
-        if used + toggle_hint.len() < width {
-            let pad = width - used - toggle_hint.len() - 1;
+        if used + toggle_hint.width() < width {
+            let pad = width - used - toggle_hint.width() - 1;
             header.push(Span::raw(" ".repeat(pad)));
             header.push(Span::styled(toggle_hint, theme.dim()));
         }
@@ -257,9 +274,10 @@ impl FdxView {
             return;
         }
 
+        self.wrap_width = width.saturating_sub(1);
         let mut wrapped = Vec::new();
         for line in &self.lines {
-            wrapped.extend(ansi::wrap_line(line, width.saturating_sub(1), 1));
+            wrapped.extend(ansi::wrap_line(line, self.wrap_width, 1));
         }
         let total = wrapped.len();
         let max_scroll = total.saturating_sub(log_height);
@@ -273,27 +291,6 @@ impl FdxView {
                 .render(Rect::new(area.x, log_y + row as u16, area.width, 1), buf);
         }
     }
-}
-
-fn truncate_right(text: &str, max_width: usize) -> String {
-    if unicode_width::UnicodeWidthStr::width(text) <= max_width {
-        return text.to_string();
-    }
-    if max_width <= 1 {
-        return "…".repeat(max_width);
-    }
-    let mut out = String::new();
-    let mut width = 0usize;
-    for ch in text.chars() {
-        let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
-        if width + w + 1 > max_width {
-            break;
-        }
-        out.push(ch);
-        width += w;
-    }
-    out.push('…');
-    out
 }
 
 fn parse_link_summaries(status: &str) -> Vec<LinkSummary> {
@@ -323,41 +320,111 @@ fn parse_link_summaries(status: &str) -> Vec<LinkSummary> {
 }
 
 fn style_fdx_line(text: &str, theme: Theme) -> Line<'static> {
-    if let Some(rest) = text.strip_prefix('<') {
-        return Line::from(vec![
-            Span::styled("<", theme.green()),
-            Span::raw(rest.to_string()),
-        ]);
+    let received = text.strip_prefix('<').or_else(|| {
+        text.strip_prefix('[')?
+            .split_once("] <")
+            .map(|(_, rest)| rest)
+    });
+    let sent = text
+        .split_once("> ")
+        .filter(|(who, _)| !who.contains(char::is_whitespace));
+    let payload = received
+        .or_else(|| sent.map(|(_, rest)| rest))
+        .unwrap_or(text);
+    let prefix = &text[..text.len() - payload.len()];
+    let style = if sent.is_some() && received.is_none() {
+        theme.plain()
+    } else {
+        log_style(payload, theme, received.is_some())
+    };
+    if prefix.is_empty() {
+        return Line::from(Span::styled(payload.to_owned(), style));
     }
-    if let Some(after_open) = text.strip_prefix('[')
-        && let Some((name, rest)) = after_open.split_once("] <")
+    Line::from(vec![
+        Span::styled(prefix.to_owned(), theme.dim()),
+        Span::styled(payload.to_owned(), style),
+    ])
+}
+
+fn log_style(payload: &str, theme: Theme, received: bool) -> ratatui::style::Style {
+    let lower = payload.to_ascii_lowercase();
+    let mut words = lower.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+    if lower.starts_with("[stop] ")
+        || words
+            .clone()
+            .any(|w| matches!(w, "error" | "err" | "fatal" | "panic" | "failed" | "fault"))
     {
-        return Line::from(vec![
-            Span::styled(format!("[{name}] "), theme.dim()),
-            Span::styled("<", theme.green()),
-            Span::raw(rest.to_string()),
-        ]);
-    }
-    if let Some((who, payload)) = text.split_once("> ")
-        && !who.contains(char::is_whitespace)
+        theme.red()
+    } else if words.any(|w| matches!(w, "warn" | "warning" | "unavailable"))
+        || lower.contains("waiting for")
+        || lower.contains("not sent")
+        || lower.contains("not read")
     {
-        return Line::from(vec![
-            Span::styled(format!("{who}> "), theme.prompt_fdx()),
-            Span::styled(payload.to_string(), theme.bold()),
-        ]);
+        theme.yellow()
+    } else if received {
+        theme.plain()
+    } else {
+        theme.dim()
     }
-    if text.starts_with("[stop] ") {
-        return Line::styled(text.to_string(), theme.error());
-    }
-    if text.contains("waiting for") || text.contains("not sent") || text.contains("not read") {
-        return Line::styled(text.to_string(), theme.yellow());
-    }
-    Line::styled(text.to_string(), theme.dim())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scrollback_stays_put_when_wrapped_packets_arrive() {
+        let mut view = FdxView::new();
+        view.open("el2".into());
+        let area = Rect::new(0, 0, 24, 5);
+        let render = |view: &mut FdxView| {
+            let mut buf = Buffer::empty(area);
+            view.render(area, &mut buf, Theme::PLAIN, None, true);
+            buf
+        };
+        view.push_line("one\ntwo\nthree\nfour", Theme::PLAIN, false, true);
+        view.scroll_up(1);
+        let before = render(&mut view);
+        view.push_line(
+            "< a packet that wraps onto several rows\nnext",
+            Theme::PLAIN,
+            false,
+            true,
+        );
+        assert_eq!(before, render(&mut view));
+        view.scroll_to_bottom();
+        assert_ne!(before, render(&mut view));
+    }
+
+    #[test]
+    fn quiet_packets_and_severity_colors() {
+        let theme = Theme {
+            color: true,
+            ..Theme::PLAIN
+        };
+        for (text, style) in [
+            ("[el2] < error bad request", theme.red()),
+            ("< [ERROR] timeout", theme.red()),
+            ("[stop] C0C1 stopped", theme.red()),
+            ("< WARN: late", theme.yellow()),
+            ("< ready", theme.plain()),
+            ("< error_count=0", theme.plain()),
+            ("guest> error", theme.plain()),
+        ] {
+            let line = style_fdx_line(text, theme);
+            assert_eq!(ansi::plain_text(&line), text);
+            assert_eq!(line.spans.last().unwrap().style, style);
+            if line.spans.len() > 1 {
+                assert_eq!(line.spans[0].style, theme.dim());
+            }
+            assert!(
+                style_fdx_line(text, Theme::PLAIN)
+                    .spans
+                    .iter()
+                    .all(|s| s.style == Theme::PLAIN.plain())
+            );
+        }
+    }
 
     #[test]
     fn parses_multi_link_status_pills() {

@@ -57,6 +57,11 @@ impl Transcript {
         if !self.turns.is_empty() {
             self.inline_queue.push(String::new());
         }
+        // The welcome graphic belongs to the idle screen. Once commands start,
+        // keep the space for output, especially when FDX splits the viewport.
+        if self.turns.front().is_some_and(|turn| turn.banner.is_some()) {
+            self.turns.pop_front();
+        }
         let mut turn_lines = Vec::new();
         for (idx, part) in command.lines().enumerate() {
             let prefix = if idx == 0 { "❯ " } else { "  " };

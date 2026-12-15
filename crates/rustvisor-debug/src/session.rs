@@ -633,6 +633,7 @@ impl Session {
     pub(crate) fn tui_header(&self) -> String {
         let style = self.style;
         let backend = match self.backend {
+            Some(backend) if self.reason.starts_with(backend.name()) => style.good(&self.reason),
             Some(backend) => style.good(format!("{} ({})", backend.name(), self.reason)),
             None => style.warn(&self.reason),
         };
@@ -640,10 +641,19 @@ impl Session {
             "{} {}  {}\n{}  {backend}\n{}   {}",
             style.label("rvdbg"),
             env!("CARGO_PKG_VERSION"),
-            style.dim(self.config_display()),
+            style.dim(if self.config.has_file {
+                self.config
+                    .file
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+            } else {
+                "built-in SR6P6".into()
+            }),
             style.label("backend"),
             style.label("images"),
-            self.images_line()
+            crate::tui::format_images_summary(&self.config)
         )
     }
 

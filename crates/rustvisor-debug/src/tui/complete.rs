@@ -111,6 +111,19 @@ impl Picker {
         }
     }
 
+    pub(super) fn paste_filter(&mut self, text: &str) {
+        if self.filterable {
+            self.filter.extend(
+                text.lines()
+                    .next()
+                    .unwrap_or_default()
+                    .chars()
+                    .filter(|c| !c.is_control()),
+            );
+            self.refilter();
+        }
+    }
+
     pub(super) fn pop_filter(&mut self) {
         if self.filterable && self.filter.pop().is_some() {
             self.refilter();
@@ -300,7 +313,7 @@ pub(super) fn build_specs(backend: Option<Backend>) -> Vec<CommandSpec> {
         ("inline", "Switch to inline terminal stream mode (Alt+F)"),
         ("clear", "Clear transcript and redraw (Ctrl+L)"),
         ("copy", "Copy latest command output to clipboard (OSC 52)"),
-        ("mouse", "Toggle mouse scroll capture in fullscreen mode"),
+        ("mouse", "Toggle drag-to-copy and wheel scrolling"),
     ];
     for (name, help) in tui_actions {
         specs.push(CommandSpec {

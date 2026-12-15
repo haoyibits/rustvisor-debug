@@ -9,6 +9,27 @@ use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+/// Clip labels at a grapheme boundary, reserving a column for the ellipsis.
+pub(super) fn truncate_right(text: &str, width: usize) -> String {
+    if text.width() <= width {
+        return text.to_owned();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    let mut used = 0;
+    let mut out = String::new();
+    for glyph in text.graphemes(true) {
+        used += glyph.width();
+        if used >= width {
+            break;
+        }
+        out.push_str(glyph);
+    }
+    out.push('…');
+    out
+}
+
 /// Parse multi-line text containing ANSI SGR sequences into Ratatui lines.
 /// When `color` is false, all SGR styles are stripped to plain text.
 pub(super) fn parse_lines(text: &str, base: Style, color: bool) -> Vec<Line<'static>> {

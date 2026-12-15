@@ -179,7 +179,8 @@ class Tui:
         if self.pid == 0:
             os.chdir(directory)
             self.resize(width, height, fd=0)
-            env = {"TERM": "xterm-256color", "HOME": directory}
+            # Exercise OSC 52 without writing to the local macOS clipboard.
+            env = {"TERM": "xterm-256color", "HOME": directory, "SSH_TTY": "/dev/pts/0"}
             if not color:
                 env["NO_COLOR"] = "1"
             argv = [BIN, *extra_args, "--backend", backend]
@@ -397,11 +398,34 @@ def exercise(backend):
             modes = termios.tcgetattr(tty.pty)[3]
             assert not modes & termios.ICANON and not modes & termios.ECHO
 
+            # Help is temporary and preserves the draft. Clicking fills without executing.
+            tty.expect("Keyboard shortcuts", tty.send(b"/stat\x1bOP"))
+            tty.expect("/status", tty.send(b"\x1b"))
+            row = next(r for r, line in enumerate(tty.screen_text().splitlines(), 1)
+                       if "/status" in line)
+            idx = tty.send(f"\x1b[<0;5;{row}M\x1b[<0;5;{row}m".encode())
+            tty.until(lambda: "/status" not in tty.screen_text() and "status" in tty.screen_text())
+            tty.send(b"\x03")
+
             # Slash menu executes zero-arg commands on a single Enter.
             idx = tty.send(b"/stat")
             tty.expect("/status", idx)
             idx = tty.send(b"\r")
             tty.expect("halted", idx)
+
+            # SGR mouse drag across "4000" copies the visible cells on release.
+            tty.until(lambda: "Tab commands" in tty.screen_text() and "0x00004000" in tty.screen_text())
+            row, line = next((r, line) for r, line in enumerate(tty.screen_text().splitlines(), 1)
+                             if "0x00004000" in line)
+            x = line.index("4000") + 1
+            idx = tty.send(f"\x1b[<0;{x};{row}M\x1b[<32;{x+3};{row}M\x1b[<0;{x+3};{row}m".encode())
+            tty.expect_raw("\x1b]52;c;NDAwMA==\x07", idx)
+
+            # History search accepts a command for editing without running it.
+            tty.expect("reverse-i-search", tty.send(b"\x12stat"))
+            tty.send(b"\t")
+            tty.until(lambda: "reverse-i-search" not in tty.screen_text() and "› status" in tty.screen_text())
+            tty.send(b"\x03")
 
             # Unknown slash command reports an error instead of swallowing Enter.
             idx = tty.send(b"/nonexistent\r")
@@ -439,6 +463,14 @@ def exercise(backend):
             idx = tty.send(b"run-until 0x4000 --timeout 4\r")
             tty.expect("Ctrl+C stop", idx)
             tty.until(lambda: probe.target.running)
+            tty.expect("queued: status", tty.send(b"status\r"))
+            tty.expect("Queue full", tty.send(b"cores\r"))
+            assert "queued: status" in tty.screen_text()
+            tty.expect("Queue cleared", tty.send(b"\x07"))
+            assert "› cores" in tty.screen_text()
+            tty.send(b"\x1b")
+            tty.until(lambda: "› cores" not in tty.screen_text())
+            assert "Ctrl+C stop" in tty.screen_text()
             idx = tty.send(b"\x03")
             tty.expect("interrupted", idx)
             tty.expect("Tab commands", idx)
@@ -475,6 +507,14 @@ def exercise(backend):
             tty.until(lambda: "Tab commands" in tty.screen_text())
             # Switch into FDX mode, test mis-type guard (`cores` is blocked), then test `!status` & `Ctrl+O`.
             tty.expect("fdx:el2", tty.send(b"\x1b[Z"))
+            # Even a short terminal retains the transcript and FDX beside completions.
+            tty.resize(48, 15)
+            tty.send(b"!")
+            tty.until(lambda: all(part in tty.screen_text() for part in
+                                 ("@el2 ping", "› FDX", "suggestions", "fdx:el2", "Tab fill")))
+            tty.send(b"\x15")
+            tty.resize(112, 30)
+            tty.until(lambda: "fdx:el2" in tty.screen_text() and "suggestions" not in tty.screen_text())
             guard_at = tty.send(b"cores\r")
             tty.expect("not sent", guard_at)
             # Trigger a simulated stop record and verify live [stop] alert.
@@ -654,7 +694,9 @@ with tempfile.TemporaryDirectory() as zdir:
     ztty = Tui(zdir, "trace32")
     try:
         ztty.expect("Select Image Bundle (type to filter)")
-        idx = ztty.send(b"9-wire")
+        ztty.expect("No matching image bundles", ztty.send(b"missing"))
+        ztty.send(b"\r\x15")
+        idx = ztty.send(b"\x1b[200~9-wire\x1b[201~")
         ztty.expect("filter: 9-wire", idx)
         idx = ztty.send(b"\r")
         ztty.expect("images can-gw/images-9-wire", idx)

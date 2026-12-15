@@ -207,6 +207,8 @@ rvdbg [openocd halted]> quit
 
 Running bare `rvdbg` on an interactive terminal starts the fullscreen TUI by default (use `rvdbg --inline` for inline scrollback mode, or press `Alt+F` / run `/inline` and `/fullscreen` to switch at any time).
 
+- Press `F1` for shortcuts. In fullscreen, drag to copy visible text, scroll over a menu to navigate, or click a suggestion to fill it. Click a picker row and press `Enter` to confirm. Use `/mouse` for native terminal selection.
+- In `Ctrl+R` history search, press `Tab` to edit the match or `Enter` to run it. During a long command, `Enter` queues one command and `Ctrl+G` withdraws it. `Esc` dismisses suggestions or clears the draft. Use `Ctrl+C` to interrupt the running command.
 - Type commands directly to get a live fuzzy command palette, inline ghost hints, and automatic post-space argument/flag suggestions (subcommand `--flags`, `@target` FDX links and `@0..2` / `@guests` / `@all` selectors, `[image:]symbol` for `mem`/`ram`/`run-until` including linker `SHN_ABS` symbols, R52/EL2 registers for `reg`, and discovered image directories for `images`, as well as multiline drafts and FDX mode `:cmd` / `!cmd` / target words). Zero-argument commands run on a single `Enter`; `Tab` or `↑`/`↓` picks suggestions without hijacking `Enter` while typing arguments (leading `/` commands such as `/images`, `/backend`, `/fdx`, `/clear` remain supported).
 - Multiline paste and `Ctrl+J` / `Shift+Enter` grow the composer automatically; `Ctrl+R` searches `.rvdbg/history`; `Ctrl+C` clears the draft or interrupts a running command; press `Ctrl+D` twice on an empty line (or run `quit`) to exit.
 - `rtt` opens the bidirectional RTT console (`Ctrl+C` returns to the command composer).

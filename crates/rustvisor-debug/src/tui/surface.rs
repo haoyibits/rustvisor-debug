@@ -29,6 +29,18 @@ pub(crate) enum ScreenMode {
     Inline,
 }
 
+#[cfg(target_os = "macos")]
+fn copy_macos(text: &str) -> io::Result<bool> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("/usr/bin/pbcopy")
+        .env("LC_ALL", "en_US.UTF-8")
+        .stdin(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let written = child.stdin.take().unwrap().write_all(text.as_bytes());
+    Ok(child.wait()?.success() && written.is_ok())
+}
+
 struct InlineState {
     painted_height: u16,
     cursor_row: u16,
@@ -128,6 +140,18 @@ impl Surface {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn copy_selection(&mut self, text: &str) -> io::Result<&'static str> {
+        #[cfg(target_os = "macos")]
+        if std::env::var_os("SSH_TTY").is_none()
+            && std::env::var_os("SSH_CONNECTION").is_none()
+            && copy_macos(text).unwrap_or(false)
+        {
+            return Ok("Selection copied");
+        }
+        self.copy_osc52(text)?;
+        Ok("Sent selection via OSC 52")
     }
 
     /// Copy text to the host clipboard via OSC 52.

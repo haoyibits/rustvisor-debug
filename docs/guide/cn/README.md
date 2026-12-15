@@ -2,15 +2,15 @@
 
 [English](../en/README.md)
 
-`rvdbg` 用一份 `rvdbg.toml` 管理 rustvisor 项目的烧录、调试和目标检查。连接 Lauterbach 时使用 TRACE32 PowerView；连接 StellarLINK 时使用独立运行的 `openocd-stellar`。镜像由项目自己的构建系统生成，rvdbg 负责把已经生成的镜像送到板子上，并帮助你确认目标的状态。
+`rvdbg` 管理 rustvisor 项目的烧录、调试和目标检查。连接 Lauterbach 时使用 TRACE32 PowerView；连接 StellarLINK 时使用独立运行的 `openocd-stellar`。在 SR6P6 上它内置默认配置，可自动发现工作区中的 `deployment*.toml` 与 `target/` 镜像包，无需先建 `rvdbg.toml`；需要覆盖板级或探针设置时再使用一份 `rvdbg.toml`。镜像由项目自己的构建系统生成，rvdbg 负责把已经生成的镜像送到板子上，并帮助你确认目标的状态。
 
-本手册面向在 macOS Apple 芯片或 Linux x86_64/aarch64 主机上使用 rvdbg 的人。`rvdbg init` 的板级默认值针对 SR6P6；换板前需要核对脚本、核名称、内存访问端口和一次性写入区，不能把这些默认值当作通用配置。
+本手册面向在 macOS Apple 芯片或 Linux x86_64/aarch64 主机上使用 rvdbg 的人。内置默认配置和 `rvdbg init` 生成的模板都针对 SR6P6；换板前需要生成 `rvdbg.toml` 并核对脚本、核名称、内存访问端口和一次性写入区，不能把这些默认值当作通用配置。
 
 ## 从你要完成的事情进入
 
 | 任务 | 阅读入口 | 读完应能完成什么 |
 | --- | --- | --- |
-| 第一次使用 | [快速开始](quickstart.md) | 安装依赖，生成配置，烧录并查看状态 |
+| 第一次使用 | [快速开始](quickstart.md) | 安装依赖，发现或配置镜像，烧录并查看状态 |
 | 换镜像、调试器或核 | [项目配置](configuration.md) | 确认实际生效的镜像、后端和端口 |
 | 更新程序或符号 | [烧录与验证](flashing.md) | 选择 flash/load，并正确处理多镜像 |
 | 断点、单步、查看调用栈 | [调试与交互会话](debugging.md) | 接入 IDE/GDB，理解停核和复位行为 |
@@ -40,9 +40,9 @@
 
 `status`、`mem`、`fault`、`verify`、不带 `--halt` 的 `check` 等检查命令不会为了读取而自动复位或停核；某些寄存器读取因此会被拒绝。普通 RAM 访问和有读副作用的 MMIO 也需要区分，见[查看目标](inspection.md)。
 
-`flash` 会写入 Flash 并复位；`reset` 复位并停核；`halt`、`go`、`run-until` 改变运行状态。`load` 不写程序，但会加载符号并在需要时继续运行；IDE 接入也可能执行板级复位钩子，详见[调试](debugging.md)。
+`flash` 会写入 Flash 并复位；`reset` 复位并停核，`restart`（`reset --go`）复位后直接继续运行；`halt`、`go`、`run-until` 改变运行状态。`load` 不写程序，但会加载符号并在需要时继续运行；IDE 接入也可能执行板级复位钩子，详见[调试](debugging.md)。
 
-`ram --write` 和 FDX 发送会改变目标 RAM 或让固件执行自己的协议。`cmd`、`do` 的影响取决于 PRACTICE 内容；不能仅按 rvdbg 命令名判断它们的实际作用。
+`ram --write` / `ram … = …` 和 FDX 发送会改变目标 RAM 或让固件执行自己的协议。`cmd`、`do` 的影响取决于 PRACTICE 内容；不能仅按 rvdbg 命令名判断它们的实际作用。
 
 查完整参数使用 `rvdbg --help` 和 `rvdbg <命令> --help`。手册解释操作过程和判断方法，参数默认值以当前安装版本的帮助和 `rvdbg init` 输出为准。
 

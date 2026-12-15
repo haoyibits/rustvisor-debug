@@ -2,7 +2,7 @@
 
 [中文](../cn/quickstart.md)
 
-Follow one SR6P6 workflow: start with successfully built ELF images, connect the board and probe, generate configuration, flash and inspect the result. rvdbg does not compile firmware.
+Follow one SR6P6 workflow: start with successfully built ELF images, connect the board and probe, discover or select an image bundle (or generate `rvdbg.toml` when overrides are needed), flash and inspect the result. rvdbg does not compile firmware.
 
 ## Install rvdbg and its backend
 
@@ -21,7 +21,13 @@ Alternatively, install a release binary:
 curl -fsSL https://github.com/haoyibits/rustvisor-debug/releases/latest/download/install.sh | sh
 ```
 
-The script defaults to `~/.local/bin`, which must be on `PATH`. Set `RVDBG_INSTALL_DIR` for another directory or `RVDBG_VERSION` for a specific release. It does not install `openocd-stellar`. To install from source, run in this repository:
+The script defaults to `~/.local/bin`, which must be on `PATH`. Set `RVDBG_INSTALL_DIR` for another directory or `RVDBG_VERSION` for a specific release. It does not install `openocd-stellar`; for StellarLINK without Homebrew, run `openocd-stellar`'s own installer:
+
+```sh
+curl -fsSL https://github.com/haoyibits/OpenOCD/releases/latest/download/install.sh | sh
+```
+
+To install from source, run in this repository:
 
 ```sh
 cargo install --path crates/rustvisor-debug
@@ -47,12 +53,20 @@ When no `RCL=` is defined, rvdbg supplies TCP Remote API startup arguments restr
 
 **StellarLINK:** use `openocd-stellar`, rather than an OpenOCD build without Stellar support. The default SR6P6 EVB script is `board/sr6p6_evb.cfg`. VS Code needs Cortex-Debug; direct GDB use needs `arm-none-eabi-gdb`.
 
-## Generate configuration in the firmware project
+## Select an image bundle, or generate configuration when needed
 
-Run these commands in the project being debugged, rather than rvdbg's own source tree:
+Run these commands in the project being debugged, rather than rvdbg's own source tree. On SR6P6, rvdbg needs no `rvdbg.toml`: it uses built-in SR6P6 defaults and discovers flashable bundles from `deployment*.toml` and `target/`:
 
 ```sh
 cd ~/work/rustvisor-sdk
+rvdbg images --list
+```
+
+Select a bundle with `--images <name|dir|latest>` (for example `rvdbg --images tour flash`), open the filterable terminal picker with `-p` / `--pick` (`rvdbg -p flash`), or pass arbitrary ELFs directly with `--elf <primary> [--extra <guest>…]`. When the current directory uniquely owns one ready bundle, or the workspace only has one ready bundle, rvdbg selects it automatically.
+
+Generate `rvdbg.toml` only when you want to pin project settings or override crystal frequencies, ports, probe options or another board:
+
+```sh
 rvdbg init
 $EDITOR rvdbg.toml
 ```
@@ -71,24 +85,24 @@ Replace paths with your actual build products. Use `extra_elf = []` for no extra
 ## Check what will be operated on
 
 ```sh
-rvdbg config
+rvdbg --images tour config     # omit --images when rvdbg.toml or a single ready bundle applies
 ```
 
-Check the configuration path, image existence, detected probes and selected backend. With both probes connected TRACE32 wins by default. To select StellarLINK for this invocation:
+Check the configuration source (`rvdbg.toml` or built-in SR6P6 defaults), image existence, detected probes and selected backend. With both probes connected TRACE32 wins by default. To select StellarLINK for this invocation:
 
 ```sh
-rvdbg --backend openocd config
+rvdbg --backend openocd --images tour config
 ```
 
-A successful `config` check does not validate target power, JTAG or Flash operations. See [configuration](configuration.md) for backend and core selection.
+A successful `config` check does not validate target power, JTAG or Flash operations. See [configuration](configuration.md) for bundle discovery, backend and core selection.
 
 ## Flash and inspect
 
-After confirming the images and board:
+After confirming the images and board (in a multi-bundle zero-config workspace, pass the same `--images <name>` or `-p` to one-shot commands, or start bare `rvdbg` to pick the bundle once for the whole session):
 
 ```sh
-rvdbg flash
-rvdbg verify
+rvdbg --images tour flash
+rvdbg --images tour verify
 rvdbg status
 ```
 

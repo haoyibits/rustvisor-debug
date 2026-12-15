@@ -20,7 +20,7 @@ elf = "build/el2.elf"
 extra_elf = ["build/guest.elf", "build/other-guest.elf"]
 ```
 
-`flash` 一次处理主镜像和所有额外镜像；TRACE32 的 `load` 也加载它们的符号；不带 ELF 参数的 `verify` 依次检查整个集合。
+`flash` 一次处理主镜像和所有额外镜像；TRACE32 的 `load` 也加载它们的符号；不带 ELF 参数的 `verify` 依次检查整个集合。通过 `--images <名称|目录>`、`-p` 选择镜像包，或用 `--elf <主镜像> --extra <Guest>…` 显式指定镜像时，组合出的主镜像与额外镜像集合同样按这一套规则一起处理。
 
 TRACE32 使用 `FLASH.ReProgram ALL /Erase`：烧录脚本声明的扇区即使这次没有镜像写入，也可能被擦除。因此不要把 hypervisor 和 Guest 分成两次烧录来替代 `extra_elf`，也不要为了临时烧一个镜像而随意清空列表。
 
@@ -40,7 +40,7 @@ SYStem.Down
 SYStem.Up
 ```
 
-后续设置调试环境、加载符号并在需要时运行。该路径不会自动执行本工具 `verify` 的逐段回读；需要确认内容时再执行 `rvdbg verify`。
+后续设置调试环境、加载符号并在需要时运行；启用 `[trace32.awareness]` 时（含 SR6P6 默认配置且本机已安装 `~/.config/rvdbg/awareness/` 文件），`script` 在 `Go` 之前运行，`after_go` 在 `Go` 之后运行，详见[配置](configuration.md)。该路径不会自动执行本工具 `verify` 的逐段回读；需要确认内容时再执行 `rvdbg verify`。
 
 脚本选择先看显式 `script`，否则用 `chip`，为空时用 `trace32.target.cpu` 匹配。候选先查本机 `rvdbg/flash` 库，再查 TRACE32 安装目录的 `demo/*/flash`：
 

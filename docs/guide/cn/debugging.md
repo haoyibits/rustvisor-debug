@@ -27,7 +27,7 @@ rvdbg run-until rustvisor_boot_main --timeout 30
 rvdbg status
 ```
 
-符号需要在实际镜像中存在，且控制流之后确实能到达。目标原本已经运行时，`run-until` 不会先替你停核。停在其他位置时返回 3；超时不等于目标已经停止。StellarLINK 超时时目标继续运行，工具尽可能移除临时断点；下一步先检查状态。OpenOCD 路径使用 A32 硬件断点，不应直接套用于不同指令集的目标。
+符号需要在实际镜像中存在，且控制流之后确实能到达。目标原本已经运行时，`run-until` 不会先替你停核。停在其他位置时返回 3；超时不等于目标已经停止。StellarLINK 超时时目标继续运行，工具尽可能移除临时断点；下一步先检查状态。OpenOCD 路径按所在 ELF 函数符号的 Thumb 位（无符号覆盖时按 `CPSR.T`）自动设置 2 字节 Thumb 硬件断点或 4 字节 A32 硬件断点。
 
 ## VS Code
 
@@ -46,7 +46,7 @@ rvdbg vscode
 
 TRACE32 的 Restart 由代理通过 Remote API 复位并继续运行。代理对 Locals 请求返回空列表，以避开部分 `t32debugadapter` 在 FreeRTOS 中断帧上的崩溃；寄存器、调用栈、监视表达式、断点和单步使用对应调试功能。
 
-生成文件包含 rvdbg 和配置文件的绝对路径。项目搬家或工具安装位置改变后，重新执行 `rvdbg vscode`。
+生成文件包含 rvdbg 和配置文件的绝对路径。项目搬家或工具安装位置改变后，重新执行 `rvdbg vscode`。在零配置模式下（例如 `rvdbg --images tour vscode`），生成的配置指向 `.rvdbg/active.toml`；需要为 IDE 切换另一套镜像包时，带上新的 `--images` 重新执行 `vscode` / `rustrover`（或在会话中切换 `images` 后再运行）。
 
 ## RustRover / JetBrains（TRACE32）
 
@@ -76,23 +76,22 @@ arm-none-eabi-gdb build/el2.elf -ex 'target extended-remote :3333'
 
 `gdb_target` 决定 GDB 调试哪个核；查看命令的 `core` 可以另设，见[配置](configuration.md)。外部命令停核、继续运行会影响同一个核上的 GDB 调试，不要把它们当作彼此隔离的会话。
 
-## 多条命令：进入交互会话
+## 终端界面（TUI）与交互会话
 
-不带子命令运行 `rvdbg`。下面是示意交互，提示符中的后端和状态以实际连接为准：
+在交互终端里直接运行裸 `rvdbg`，默认进入全屏无闪烁 TUI；需要保留终端原生滚动回溯时用 `rvdbg --inline`（或 `--tui=inline`），会话中按 `Alt+F` 或输入 `/inline`、`/fullscreen` 可在保留完整输出历史的情况下随时切换。在零配置工作区存在多个就绪镜像包时，启动会自动弹出可输入过滤的镜像包选择器（默认选中 `.rvdbg/last-images`）。通过管道、`rvdbg --json` 或 `TERM=dumb` 启动时，自动退回纯文本逐行流模式。
 
-```text
-$ rvdbg
-rvdbg [...]> status
-rvdbg [...]> halt
-rvdbg [...]> fault
-rvdbg [...]> mem my_buffer 4
-rvdbg [...]> go
-rvdbg [...]> quit
-```
+直接输入命令即可弹出实时模糊命令面板、行内暗色提示和空格后的参数/选项联想（子命令 `--flag`、`mem`/`ram`/`run-until` 的 `[镜像:]符号` 含 `SHN_ABS` 符号、`reg` 常用系统寄存器、`@目标` FDX 选择器，以及 `images` 自动发现的镜像包）。无必填参数的命令按一次 `Enter` 直接执行；输入参数时用 `Tab` 或 `↑`/`↓` 选择补全项，`Esc` 关闭建议或清空草稿。斜杠动作 `/images`、`/backend`、`/fdx` 打开交互选择器，`/clear` 清屏，`/copy` 复制最近输出，`/mouse` 切换鼠标捕获。
 
-会话提供 `help [命令]`、Tab 补全、`backend trace32|openocd`、`reconnect` 和 `quit`/`exit`。换探针后用 `reconnect` 重新检测。历史写入 `.rvdbg/history`。Ctrl-C 结束等待中的 RTT、FDX 或 run-until，保留会话；命令失败也不会直接退出。提示符显示核在运行还是停着（`rvdbg [trace32 running]>`；TRACE32 要等会话建立了连接之后才显示）。
+常用快捷键与交互操作：
 
-一次粘贴多行时，按行依次执行，每行先跟在提示符后显示一遍；某一行失败就停下（`error: line 3 failed; 2 line(s) not run`）。以 `\` 结尾的行和下一行合成一条命令。`;` 不分隔命令：它在 `cmd`/`eval` 的 PRACTICE 文本里是注释。`source <文件>` 按同样的规则执行文件里的行，`#` 开头的是注释，失败时报 `文件:行号`：
+- 按 `F1` 查看快捷键浮层。
+- 全屏下按住鼠标左键拖选命令区或 FDX 分栏中的可见文字，松开即自动复制（本机 macOS 用 `pbcopy`，SSH 与其他平台用 OSC 52）；需要终端原生选择时输入 `/mouse` 关闭鼠标捕获，再次输入恢复。滚轮可滚动所在分栏或浏览已打开的菜单；单击补全项可填入文字，单击选择器条目后按 `Enter` 确认。
+- `Ctrl+R` 检索 `.rvdbg/history`：按 `Tab` 回填到输入框继续编辑，按 `Enter` 直接运行。
+- `Ctrl+J` / `Shift+Enter` 或多行粘贴会自动增高输入框。长命令运行期间按 `Enter` 可排队一条后续命令，按 `Ctrl+G` 撤回；`Ctrl+C` 中断运行中的命令（`rtt`、`fdx`、`run-until`）或清空草稿。空行连按两次 `Ctrl+D`（或输入 `quit`/`exit`）退出会话。
+
+会话同时提供 `help [命令]`、`backend trace32|openocd`、`reconnect`（插拔探针后重新检测）和 `quit`/`exit`；命令失败不会结束会话。状态栏/提示符显示后端和核状态（`trace32 running` / `halted` 等；TRACE32 在建立连接后显示）。
+
+一次粘贴多行时，按行依次执行，每行先显示对应命令；某一行失败就停下（`error: line 3 failed; 2 line(s) not run`）。以 `\` 结尾的行和下一行合成一条命令。`;` 不分隔命令：它在 `cmd`/`eval` 的 PRACTICE 文本里是注释。`source <文件>` 按同样的规则执行文件里的行，`#` 开头的是注释，失败时报 `文件:行号`：
 
 ```text
 # lab-timer.rvdbg：示例；这些包是 SDK lab 固件的命令
@@ -102,7 +101,7 @@ fdx --send "lab five inject trace" --expect ready --expect "ok lab"
 fdx --guest 0 --send "run timer" --expect ready --expect "ok timer"
 ```
 
-`images <目录|短名|latest>` 把会话换成一个目录里的镜像（见[项目配置](configuration.md)）；在命令模式下也可以直接输入 `@el2 …`、`@0..2 …` 发送 FDX 包。以选项开头的行（例如 `--close`）会被拒绝，并提示正确写法（`fdx --close`）。
+`images <名称|目录|latest>` 把会话换到另一套镜像包（见[项目配置](configuration.md)）；在命令模式下也可以直接输入 `@el2 …`、`@0..2 …` 发送 FDX 包（见[RTT 与 FDX](channels.md)）。以选项开头的行（例如 `--close`）会被拒绝，并提示正确写法（`fdx --close`）。
 
 StellarLINK 会话保持一个 OpenOCD 供命令与 GDB 共用。TRACE32 的查看命令、`ram` 和 `fdx` 共用首次使用时建立的连接；失败后丢弃，下一条命令重新连接，失败命令不会自动重试。`flash`、`load`、`open` 等另行管理连接。
 

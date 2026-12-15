@@ -2,7 +2,7 @@
 
 [English](../en/quickstart.md)
 
-本页跟踪一次 SR6P6 项目操作：主机上已有构建成功的 ELF，接好板子和调试器，生成配置，烧录，然后查看运行状态。rvdbg 不替项目编译固件。
+本页跟踪一次 SR6P6 项目操作：主机上已有构建成功的 ELF，接好板子和调试器，发现或选择镜像包（需要自定义硬件设置时再生成 `rvdbg.toml`），烧录，然后查看运行状态。rvdbg 不替项目编译固件。
 
 ## 安装 rvdbg 和所需后端
 
@@ -21,7 +21,13 @@ formula 会一起安装 `openocd-stellar`。使用 TRACE32 仍需自行安装 Po
 curl -fsSL https://github.com/haoyibits/rustvisor-debug/releases/latest/download/install.sh | sh
 ```
 
-安装脚本默认写入 `~/.local/bin`。该目录需在 `PATH` 中；`RVDBG_INSTALL_DIR` 可改变目录，`RVDBG_VERSION` 可指定发布版本。脚本不会安装 `openocd-stellar`。从源码安装则在本仓库执行：
+安装脚本默认写入 `~/.local/bin`。该目录需在 `PATH` 中；`RVDBG_INSTALL_DIR` 可改变目录，`RVDBG_VERSION` 可指定发布版本。脚本不会安装 `openocd-stellar`；不用 Homebrew 且使用 StellarLINK 时，可运行 `openocd-stellar` 自己的安装脚本：
+
+```sh
+curl -fsSL https://github.com/haoyibits/OpenOCD/releases/latest/download/install.sh | sh
+```
+
+从源码安装则在本仓库执行：
 
 ```sh
 cargo install --path crates/rustvisor-debug
@@ -47,12 +53,20 @@ REMOTEHOSTDENY
 
 **StellarLINK：** 使用 `openocd-stellar`，不要用缺少 Stellar 支持的普通 OpenOCD 替代。SR6P6 EVB 默认脚本是 `board/sr6p6_evb.cfg`。如果要用 VS Code，还需要 Cortex-Debug；直接用 GDB 则需要 `arm-none-eabi-gdb`。
 
-## 在固件项目中生成配置
+## 选择镜像包，或按需生成配置
 
-以下操作在待调试的固件项目根目录执行，不是在 rvdbg 自己的源码目录执行：
+以下操作在待调试的固件项目根目录执行，不是在 rvdbg 自己的源码目录执行。在 SR6P6 上，rvdbg 内置默认配置，无需 `rvdbg.toml` 即可从 `deployment*.toml` 和 `target/` 自动发现可烧录的镜像包：
 
 ```sh
 cd ~/work/rustvisor-sdk
+rvdbg images --list
+```
+
+通过 `--images <名称|目录|latest>` 指定要使用的镜像包（例如 `rvdbg --images tour flash`），用 `-p` / `--pick` 在终端弹出可输入过滤的选择器（`rvdbg -p flash`），或用 `--elf <主镜像> [--extra <Guest>…]` 直接指定 ELF。如果当前目录唯一对应一个就绪镜像包，或整个工作区只有一个就绪镜像包，rvdbg 会自动选中它。
+
+需要固定项目配置，或者覆盖晶振、端口、探针参数以及换用非 SR6P6 板子时，再生成 `rvdbg.toml`：
+
+```sh
 rvdbg init
 $EDITOR rvdbg.toml
 ```
@@ -71,24 +85,24 @@ extra_elf = ["target/thumbv8r-none-eabihf/release/scenario-guest"]
 ## 先检查工具将要操作什么
 
 ```sh
-rvdbg config
+rvdbg --images tour config     # 已有 rvdbg.toml 或唯一就绪镜像包时直接运行 rvdbg config
 ```
 
-检查配置路径、主镜像与额外镜像是否存在、发现了哪个探针，以及实际选择了哪个后端。两个探针都插着时默认选 TRACE32；本次想用 StellarLINK 可执行：
+检查配置来源（`rvdbg.toml` 或内置 SR6P6 默认值）、主镜像与额外镜像是否存在、发现了哪个探针，以及实际选择了哪个后端。两个探针都插着时默认选 TRACE32；本次想用 StellarLINK 可执行：
 
 ```sh
-rvdbg --backend openocd config
+rvdbg --backend openocd --images tour config
 ```
 
-`config` 能发现配置错误和缺失文件，但它的成功不代表 JTAG、目标供电或 Flash 操作已经通过。更改后端或核的规则见[配置](configuration.md)。
+`config` 能发现配置错误和缺失文件，但它的成功不代表 JTAG、目标供电或 Flash 操作已经通过。更改后端、镜像包发现或核的规则见[配置](configuration.md)。
 
 ## 烧录并确认结果
 
-确认镜像和目标板正确后执行：
+确认镜像和目标板正确后执行（无 `rvdbg.toml` 且工作区存在多个镜像包时，一次性命令需要传入相同的 `--images <名称>` 或 `-p`，也可以直接运行裸 `rvdbg` 在交互会话中一次选定）：
 
 ```sh
-rvdbg flash
-rvdbg verify
+rvdbg --images tour flash
+rvdbg --images tour verify
 rvdbg status
 ```
 

@@ -2,7 +2,7 @@
 
 [English](../en/automation.md)
 
-自动化首先要区分两种调用：一次性命令靠进程退出码判断；长期管道会话靠每条命令的结束记录判断。二者都应固定[配置与镜像](configuration.md)，记录 rvdbg 版本，并为等待操作设置期限。
+自动化首先要区分两种调用：一次性命令靠进程退出码判断；长期管道会话靠每条命令的结束记录判断。二者都应固定[配置与镜像](configuration.md)，记录 rvdbg 版本，并为等待操作设置期限。在没有 `rvdbg.toml` 且存在多个镜像包的零配置工作区中，脚本应先通过 `rvdbg images --list --json` 发现可用镜像包，并对涉及镜像的命令显式传入 `--images <名称>`（或 `--elf` / `ELF` + `EXTRA_ELF`），不要调用交互式的 `-p` / `--pick` 或依赖 `.rvdbg/last-images`。
 
 ## 一次性命令：先检查退出码
 
@@ -51,10 +51,10 @@ print(report["result"])
 
 ## 多条命令：NDJSON 管道会话
 
-`rvdbg --json` 在 stdin 来自管道而非终端时启用机器会话：
+`rvdbg --json` 在 stdin 来自管道而非终端时启用机器会话；在零配置工作区可配合 `--images <名称>` 在启动时固定整次会话的镜像包（会话中也可通过 `images <名称>` 切换）：
 
 ```sh
-printf '%s\n' 'status' 'quit' | rvdbg --json
+printf '%s\n' 'status' 'quit' | rvdbg --images tour --json
 ```
 
 首先输出 ready 记录，再逐行执行命令，并在每条命令自己的输出后追加 end 记录。以下省略了命令结果，值仅作示意：
@@ -99,4 +99,4 @@ rvdbg skill --dir /path/to/agent/skills
 
 TRACE32 通用断点、单步、调用栈和交互调试可配合 Lauterbach t32mcp；烧录、专用诊断、验证、时钟和 RAM/FDX 流程由 rvdbg 提供。它们共享同一个 PowerView，PRACTICE 脚本同一时间只能运行一个。StellarLINK 使用 rvdbg 与 GDB 路径，详见[调试](debugging.md)。
 
-如果为 agent 配置免确认规则，依据[操作影响](README.md)和实际参数限制范围。`check` 可带 `--halt`，`ram` 可带 `--write`，不能仅用宽泛命令前缀把所有调用当作只读。
+如果为 agent 配置免确认规则，依据[操作影响](README.md)和实际参数限制范围。`check` 可带 `--halt`，`ram` 可带 `--write` 或 `=` 写入，`restart` 等同于 `reset --go`，不能仅用宽泛命令前缀把所有调用当作只读；也不要让 agent 调用裸 `rvdbg` 或 `-p` / `--pick`（它们会启动面向人的交互界面）。

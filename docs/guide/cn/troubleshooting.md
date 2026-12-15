@@ -12,6 +12,12 @@
 
 明确指定后端只跳过自动选择，不能证明物理连接可用。成功标准是实际后端命令能读取目标状态。规则见[配置](configuration.md)。
 
+## 提示多个镜像包可选，或找不到可烧录镜像包
+
+**现象：** `multiple image bundles available (…); pass --images <name> or --pick`，或 `no flashable image bundles found under …`。
+
+在没有 `rvdbg.toml` 的零配置模式下，如果工作区同时存在多个就绪镜像包且当前目录并不唯一对应某一个，一次性命令会拒绝猜测。先运行 `rvdbg images --list`（需要查看 `target/board-tests/run/` 历史归档时加 `--runs`）确认可用短名，再传入 `--images <名称>`、`-p` / `--pick` 或 `--elf <路径> [--extra <路径>…]`；如果项目希望固定默认镜像，执行 `rvdbg init` 生成 `rvdbg.toml`。发现与选择规则见[配置](configuration.md)。
+
 ## TRACE32 端口有响应，但 rvdbg 连不上
 
 **现象：** `no PowerView on RCL port ...`、`not a usable TRACE32 RCL endpoint`，或启动后一直未就绪。

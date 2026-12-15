@@ -6,11 +6,17 @@
 
 ## 配置文件在哪里，路径相对谁？
 
-rvdbg 从当前目录向上找最近的 `rvdbg.toml`。它所在的目录是项目根目录；也可以显式指定：
+rvdbg 按以下顺序确定配置和项目根目录：
+
+1. 命令行显式指定 `--config <路径>`。
+2. 从当前目录向上查找最近的 `rvdbg.toml`，其所在目录即项目根目录。
+3. 找不到 `rvdbg.toml` 时，使用内置的 SR6P6 零配置默认值（含已安装的 `~/.config/rvdbg/awareness/` 默认感知与环境变量覆盖），工作区根目录向上依次按 `.git`、最外层 `Cargo.toml` 或 `deployment.toml` 确定，否则回退为当前目录。
 
 ```sh
 rvdbg --config /work/firmware/rvdbg.toml config
 ```
+
+在零配置模式下，需要向 PowerView 工具栏或 IDE 传入配置文件路径的命令（`open`、`flash`、`load`、`debug`、`vscode`、`rustrover`）会自动把当前生效的镜像和默认配置写入 `<项目>/.rvdbg/active.toml`。只有在需要持久化覆盖硬件设置或更换开发板时，才需要用 `rvdbg init` 生成 `rvdbg.toml`。
 
 镜像等项目相对路径以配置目录为基准。OpenOCD 的 `config` 条目是交给 OpenOCD 查找的脚本名，例如 `board/sr6p6_evb.cfg`；额外搜索目录通过 `search` 添加。只写程序名的 `executable`/`gdb` 由 `PATH` 查找，不能把它们误当作项目内文件。
 
@@ -101,23 +107,40 @@ ELF=build/el2.elf EXTRA_ELF="build/guest.elf" rvdbg config
 
 清空 `EXTRA_ELF` 会改变[烧录与验证](flashing.md)的镜像集合。尤其 TRACE32 的擦除范围由烧录脚本声明，不会因为列表缩短就自动保留其他镜像。
 
-## 一个目录的镜像：`--images`
+## 镜像包发现与选择：`images --list`、`--images`、`--pick`、`--elf`
 
 ```sh
+rvdbg images --list
+rvdbg --images tour flash
 rvdbg --images inject-five flash
-rvdbg --images latest
+rvdbg -p flash
+rvdbg --elf build/el2.elf --extra build/guest0.elf flash
 rvdbg images
 ```
 
-`--images <目录|短名|latest>` 用一个目录里的镜像，代替 `rvdbg.toml` 和 `ELF`/`EXTRA_ELF` 给的：`hypervisor`（或目录里唯一的另一个 ELF）是主镜像，`guest0.elf`、`guest1.elf`…… 按编号是额外镜像，符号程序名取主镜像的文件名。这正是 board-tests 用例目录的样子。除了完整路径，也可以直接填 `target/board-tests/` 下发现的短名（如 `inject-five`、`latency/inject-five`）或 `latest`（按修改时间取最新构建）。交互会话里输入 `images ` 即可实时列出可选目录并用 `images <目录|短名|latest>`（或 `/images` 选择器）切换。`rvdbg images` 列出正在用的镜像、它们来自哪里，以及每个镜像的 FDX 链接（有探针时显示打开还是关闭）。
+`rvdbg images --list`（加 `--runs` 包含 `target/board-tests/run/` 等历史时间戳归档，`--json` 输出结构化列表）会自动发现工作区内的可烧录镜像包，包括：
+
+- `deployment*.toml` 部署清单（如 `tour`、`minimal-c`）和子项目 `rvdbg.toml`；
+- `target/` 及工作区子目录中的构建镜像包：`hypervisor`（或目录中唯一的非 guest ELF）作为主镜像，`guest<n>.elf` 按槽位编号升序作为额外镜像（多核 VM 允许槽位间隔，例如 `guest0.elf`、`guest2.elf`），以及 `target/thumbv8r-none-eabihf/release/` 中的 `boot_diagnostic`（短名 `diag`）与独立 `hypervisor`。
+
+命令行选择镜像包的方式（对两种后端生效，优先于 `rvdbg.toml` 和 `ELF`/`EXTRA_ELF`）：
+
+- `--images <名称|目录|清单|latest>`：支持短名（`tour`、`minimal-c`、`diag`）、路径后缀或唯一子串（`inject-five`、`latency/inject-five`、`9-wire`）、`latest`（最新就绪镜像包），或显式目录 / `deployment*.toml` / `rvdbg.toml` 路径。
+- `-p` / `--pick`：在终端弹出可输入过滤的选择器（输入关键词筛选，`↑`/`↓` 移动，`Enter` 确认），并把选择记入 `.rvdbg/last-images`。
+- `--elf <主镜像> [--extra <Guest>…]`：直接指定任意主镜像和可重复的 Guest ELF，不依赖清单或目录约定。
+
+零配置模式下，如果当前目录唯一对应一个就绪镜像包，或工作区只有一个就绪镜像包，rvdbg 会自动选中；存在多个就绪镜像包时，依赖镜像的一次性命令（`flash`、`load`、`verify`、`cores`、`fdx`、`debug`、`vscode`、`rustrover`）会拒绝猜测并提示传入 `--images` 或 `-p`，而交互式 `rvdbg` 会在启动时自动打开镜像包选择器。
+
+交互会话里输入 `images ` 可实时补全候选镜像包，用 `images <名称|目录|latest>` 或 `/images` 随时切换。不带 `--list` 的 `rvdbg images` 列出当前正在使用的镜像、来源，以及每个镜像的 FDX 链接状态（有探针时显示打开或关闭）。
 
 ## 配置和日志放在哪里？
 
 | 路径 | 内容 |
 | --- | --- |
-| `<项目>/.rvdbg/` | `history`、`openocd.log` |
+| `<项目>/.rvdbg/` | `history`、`fdx-history`、`last-images`（上次选中的镜像包）、`active.toml`（零配置下为 IDE 和 PowerView 生成的生效配置）、`openocd.log` |
 | `<项目>/.tracebridge/` | PowerView 日志、工具栏脚本、时钟 HTML、trace 导出 |
 | `~/.config/rvdbg/flash/` | 本机烧录脚本库 |
 | `~/.config/rvdbg/clock/` | 本机时钟描述库 |
+| `~/.config/rvdbg/awareness/` | 本机 TRACE32 感知默认文件（`rustvisor-setup.cmm`、`rustvisor.men`、`rustvisor-cores.cmm`） |
 
 设置 `XDG_CONFIG_HOME` 时，本机库位于 `$XDG_CONFIG_HOME/rvdbg/`。受许可或保密条款限制的板级资料放本机库；仓库公开示例使用虚构寄存器，不能直接作为真实板子的配置。

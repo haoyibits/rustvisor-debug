@@ -27,7 +27,7 @@ rvdbg run-until rustvisor_boot_main --timeout 30
 rvdbg status
 ```
 
-The symbol must exist and remain reachable. `run-until` does not first halt a running core. Stopping elsewhere returns 3. Timeout does not mean the target is halted: on StellarLINK it keeps running while the tool attempts to remove the breakpoint. Check status next. OpenOCD uses A32 hardware breakpoints; do not assume this works for another instruction set.
+The symbol must exist and remain reachable. `run-until` does not first halt a running core. Stopping elsewhere returns 3. Timeout does not mean the target is halted: on StellarLINK it keeps running while the tool attempts to remove the breakpoint. Check status next. OpenOCD selects a 2-byte hardware breakpoint for Thumb code and a 4-byte hardware breakpoint for A32 code (using bit 0 of the containing ELF function symbol, or `CPSR.T` when no function symbol covers the address).
 
 ## VS Code
 
@@ -46,7 +46,7 @@ The name “Attach” does not guarantee preservation of the current fault scene
 
 The TRACE32 proxy handles Restart by resetting through Remote API and resuming. It returns empty Locals lists to avoid crashes in some `t32debugadapter` versions on FreeRTOS interrupt frames; registers, stack, watch expressions, breakpoints and stepping remain available.
 
-Generated files contain absolute rvdbg/config paths. Regenerate after moving the project or executable.
+Generated files contain absolute rvdbg/config paths. Regenerate after moving the project or executable. In zero-config mode (for example `rvdbg --images tour vscode`), generated IDE files reference `.rvdbg/active.toml`; rerun `vscode` / `rustrover` with the new `--images` (or run `vscode` inside the session after switching `images`) whenever you change the bundle used for IDE debugging.
 
 ## RustRover / JetBrains (TRACE32)
 
@@ -76,23 +76,22 @@ The service normally stops when GDB detaches; `rvdbg debug --keep` runs until Ct
 
 `gdb_target` selects the debug core; inspection `core` can differ, as explained in [configuration](configuration.md). External halt/resume commands affect the same core GDB is debugging; these are not isolated sessions.
 
-## Interactive commands
+## Terminal interface (TUI) and interactive sessions
 
-Run bare `rvdbg`. The following is illustrative; prompts depend on the backend and target state:
+Running bare `rvdbg` on an interactive terminal starts the flicker-free fullscreen TUI by default. Use `rvdbg --inline` (or `--tui=inline`) for inline scrollback mode, or press `Alt+F` / run `/inline` and `/fullscreen` to switch at any time without losing session output. In a zero-config workspace with multiple ready bundles, startup opens the filterable bundle picker automatically (pre-selecting `.rvdbg/last-images`). In pipes, `rvdbg --json` or `TERM=dumb`, `rvdbg` falls back to the plain line-by-line stream session.
 
-```text
-$ rvdbg
-rvdbg [...]> status
-rvdbg [...]> halt
-rvdbg [...]> fault
-rvdbg [...]> mem my_buffer 4
-rvdbg [...]> go
-rvdbg [...]> quit
-```
+Typing directly opens a live fuzzy command palette, inline ghost hints and post-space argument/flag suggestions (subcommand `--flags`, `[image:]symbol` including linker `SHN_ABS` symbols for `mem`/`ram`/`run-until`, common R52/EL2 registers for `reg`, `@target` FDX selectors and discovered bundles for `images`). Zero-argument commands execute on a single `Enter`; while typing arguments, use `Tab` or `↑`/`↓` to choose suggestions and `Esc` to dismiss them or clear the draft. Slash actions `/images`, `/backend` and `/fdx` open pickers; `/clear`, `/copy` and `/mouse` control the UI.
 
-Use `help [command]`, Tab completion, `backend trace32|openocd`, `reconnect`, and `quit`/`exit`. Use `reconnect` after changing probes. History lives in `.rvdbg/history`. Ctrl-C interrupts waiting RTT/FDX/run-until commands without ending the session; command failures also leave it open. The prompt shows whether the core runs or is halted (`rvdbg [trace32 running]>`; for TRACE32 once the session has its connection).
+Shortcuts and interaction:
 
-Several lines pasted at once run one after the other, each shown after the prompt, and stop at the first that fails (`error: line 3 failed; 2 line(s) not run`). A line ending in `\` continues on the next. `;` does not separate commands: it is a comment in `cmd`/`eval` PRACTICE text. `source <file>` runs a file's lines the same way, with `#` comments, and names the failing line as `file:line`:
+- Press `F1` to toggle the keyboard shortcut overlay.
+- In fullscreen, left-drag selects and copies visible text independently from the command transcript or the FDX split pane (`pbcopy` on local macOS, OSC 52 over SSH and other platforms); run `/mouse` to toggle mouse capture off for native terminal selection and back on. Scroll the wheel to scroll the pane under the cursor or navigate open menus; click a suggestion to fill it, or click a picker row and press `Enter` to confirm.
+- Press `Ctrl+R` to search `.rvdbg/history`: `Tab` puts the match into the composer to edit, while `Enter` runs it directly.
+- Multiline drafts grow with `Ctrl+J` / `Shift+Enter` or multiline paste. While a long command runs, `Enter` queues one follow-up command and `Ctrl+G` withdraws it; `Ctrl+C` interrupts a waiting command (`rtt`, `fdx`, `run-until`) or clears the draft. Press `Ctrl+D` twice on an empty line (or run `quit`/`exit`) to leave.
+
+The session also provides `help [command]`, `backend trace32|openocd`, `reconnect` (re-detect probes after plugging/unplugging) and `quit`/`exit`; command failures leave the session open. The status bar/prompt shows the backend and core state (for TRACE32 once the session has its connection).
+
+Several lines pasted at once run one after the other and stop at the first that fails (`error: line 3 failed; 2 line(s) not run`). A line ending in `\` continues on the next. `;` does not separate commands: it is a comment in `cmd`/`eval` PRACTICE text. `source <file>` runs a file's lines the same way, with `#` comments, and names the failing line as `file:line`:
 
 ```text
 # lab-timer.rvdbg: illustrative; the packets are the SDK lab firmware's
@@ -102,7 +101,7 @@ fdx --send "lab five inject trace" --expect ready --expect "ok lab"
 fdx --guest 0 --send "run timer" --expect ready --expect "ok timer"
 ```
 
-`images <dir|name|latest>` switches the session to another image directory (see [configuration](configuration.md)), and `@el2 …` / `@0..2 …` send FDX packets directly from command mode. A line that starts with an option, such as `--close`, is refused with a hint (`fdx --close`).
+`images <name|dir|latest>` switches the session to another image bundle (see [configuration](configuration.md)), and `@el2 …` / `@0..2 …` send FDX packets directly from command mode (see [RTT and FDX](channels.md)). A line that starts with an option, such as `--close`, is refused with a hint (`fdx --close`).
 
 A StellarLINK session keeps one OpenOCD shared by commands and GDB. TRACE32 inspection, `ram` and `fdx` share a lazily established connection. Failure drops it; the next command reconnects, without replaying the failed command. `flash`, `load` and `open` manage connections separately.
 

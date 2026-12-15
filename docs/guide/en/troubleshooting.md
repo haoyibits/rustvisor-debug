@@ -10,6 +10,12 @@ For `no probe found` or unexpected selection, inspect discovered USB devices, Po
 
 Explicit selection bypasses discovery, not physical connection requirements. A successful target-state read is the next confirmation. See [configuration](configuration.md).
 
+## Multiple image bundles available, or no bundles found
+
+**Symptoms:** `multiple image bundles available (…); pass --images <name> or --pick`, or `no flashable image bundles found under …`.
+
+In zero-config mode without `rvdbg.toml`, one-shot commands refuse to guess when multiple ready bundles exist and the current directory does not uniquely own one. Run `rvdbg images --list` (add `--runs` for historical `target/board-tests/run/` archives) to see available bundle IDs, then pass `--images <name>`, `-p` / `--pick`, or `--elf <path> [--extra <path>…]`; or run `rvdbg init` to pin defaults in `rvdbg.toml`. See [configuration](configuration.md) for discovery rules.
+
 ## TRACE32 port responds but connection fails
 
 Symptoms include `no PowerView on RCL port ...`, `not a usable TRACE32 RCL endpoint`, or startup never becoming ready.

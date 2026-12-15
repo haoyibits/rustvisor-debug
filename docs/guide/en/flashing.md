@@ -20,7 +20,7 @@ elf = "build/el2.elf"
 extra_elf = ["build/guest.elf", "build/other-guest.elf"]
 ```
 
-`flash` handles the primary and every extra image in one operation. TRACE32 `load` loads their symbols; `verify` without an ELF argument checks all of them.
+`flash` handles the primary and every extra image in one operation. TRACE32 `load` loads their symbols; `verify` without an ELF argument checks all of them. Bundles selected with `--images <name|dir>` or `-p`, as well as explicit `--elf <primary> --extra <guest>…`, assemble the primary and extra image set in the same way so all of them are processed together.
 
 TRACE32 uses `FLASH.ReProgram ALL /Erase`: script-declared sectors may be erased even when no image writes them this time. Do not replace `extra_elf` with separate hypervisor/Guest flashes or casually clear the list for a partial update.
 
@@ -40,7 +40,7 @@ SYStem.Down
 SYStem.Up
 ```
 
-Debug setup and symbol loading follow, then execution resumes if needed. This does not automatically run rvdbg's own segment comparison; use `rvdbg verify` to check contents.
+Debug setup and symbol loading follow, then execution resumes if needed; when `[trace32.awareness]` is active (including built-in SR6P6 defaults with `~/.config/rvdbg/awareness/` installed), `script` runs before `Go` and `after_go` runs after `Go` (see [configuration](configuration.md)). This does not automatically run rvdbg's own segment comparison; use `rvdbg verify` to check contents.
 
 An explicit `script` wins; otherwise match `chip`, falling back to `trace32.target.cpu`. Search the local `rvdbg/flash` library before TRACE32's `demo/*/flash` scripts:
 

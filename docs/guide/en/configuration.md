@@ -6,11 +6,17 @@ Configuration determines the images, backend and core an operation uses. After c
 
 ## Configuration discovery and paths
 
-rvdbg searches upward from the current directory for the nearest `rvdbg.toml`. Its directory is the project root. Select another file explicitly:
+rvdbg resolves configuration and the project root in this order:
+
+1. Explicit `--config <path>` on the command line.
+2. The nearest `rvdbg.toml` upward from the current directory (its directory is the project root).
+3. When no `rvdbg.toml` exists, built-in zero-config SR6P6 defaults (including installed `~/.config/rvdbg/awareness/` defaults and environment overrides), rooted at the workspace root found upward by `.git`, outermost `Cargo.toml` or `deployment.toml`, falling back to the current directory.
 
 ```sh
 rvdbg --config /work/firmware/rvdbg.toml config
 ```
+
+In zero-config mode, commands that pass a configuration file path to the PowerView toolbar or an IDE (`open`, `flash`, `load`, `debug`, `vscode`, `rustrover`) automatically write the active images and defaults to `<project>/.rvdbg/active.toml`. Run `rvdbg init` only when you need a persistent `rvdbg.toml` for custom overrides or another board.
 
 Project-relative paths, including image paths, are based on the configuration directory. OpenOCD `config` entries are script names resolved by OpenOCD, such as `board/sr6p6_evb.cfg`; add script directories through `search`. Bare executable names in `executable`/`gdb` are searched on `PATH`.
 
@@ -99,23 +105,40 @@ Apply the same prefix to the actual operation or export it in the shell. An over
 
 Clearing `EXTRA_ELF` changes the [flash/verification image set](flashing.md). TRACE32 erase ranges come from the script and do not shrink automatically with that list.
 
-## A directory of images: `--images`
+## Image bundle discovery and selection: `images --list`, `--images`, `--pick`, `--elf`
 
 ```sh
+rvdbg images --list
+rvdbg --images tour flash
 rvdbg --images inject-five flash
-rvdbg --images latest
+rvdbg -p flash
+rvdbg --elf build/el2.elf --extra build/guest0.elf flash
 rvdbg images
 ```
 
-`--images <dir|name|latest>` takes the images of a directory instead of `rvdbg.toml`'s and `ELF`/`EXTRA_ELF`: `hypervisor` (or the directory's only other ELF) is the primary image, `guest0.elf`, `guest1.elf`, … the extra images in order, and the symbol program is the primary image's file name. That is the layout of a board-tests case directory. In addition to a full path, you can pass a short name discovered under `target/board-tests/` (such as `inject-five`) or `latest` for the newest build. It applies to every command of that invocation, both backends; in an interactive session `images <dir|name|latest>` (with live directory suggestions after `images `) or `/images` switches. `rvdbg images` lists the images in use, where they come from, and each one's FDX link (open or closed when a probe answers).
+`rvdbg images --list` (add `--runs` to include historical timestamped archives under `target/board-tests/run/`, and `--json` for structured output) discovers flashable bundles across the workspace:
+
+- `deployment*.toml` manifests (such as `tour`, `minimal-c`) and subproject `rvdbg.toml` files;
+- build bundles under `target/` and workspace subdirectories: `hypervisor` (or the sole non-guest ELF) as the primary image, plus `guest<n>.elf` in ascending slot order (multi-core VMs may leave slot gaps such as `guest0.elf`, `guest2.elf`), as well as `boot_diagnostic` (alias `diag`) and standalone `hypervisor` in `target/thumbv8r-none-eabihf/release/`.
+
+Ways to choose images on the command line (both backends, taking precedence over `rvdbg.toml` and `ELF`/`EXTRA_ELF`):
+
+- `--images <name|dir|manifest|latest>`: accepts a bundle short ID (`tour`, `minimal-c`, `diag`), a path suffix or unique substring (`inject-five`, `latency/inject-five`, `9-wire`), `latest` (newest ready bundle), or an explicit directory / `deployment*.toml` / `rvdbg.toml` path.
+- `-p` / `--pick`: opens a filterable terminal picker (type to filter, `↑`/`↓` to move, `Enter` to confirm) and records the choice in `.rvdbg/last-images`.
+- `--elf <primary> [--extra <guest>…]`: specifies arbitrary primary and repeatable Guest ELFs directly without a manifest or bundle directory.
+
+In zero-config mode, rvdbg auto-selects a bundle only when the current directory uniquely owns one ready bundle or the workspace has a single ready bundle. When multiple ready bundles exist, one-shot commands that need images (`flash`, `load`, `verify`, `cores`, `fdx`, `debug`, `vscode`, `rustrover`) refuse to guess and ask for `--images` or `-p`, while interactive `rvdbg` opens the bundle picker on startup.
+
+In an interactive session, `images <name|dir|latest>` (with live post-space suggestions after `images `) or `/images` switches bundles. Bare `rvdbg images` lists the images currently in use, their origin and each one's FDX link state (open or closed when a probe answers).
 
 ## Local files
 
 | Location | Contents |
 | --- | --- |
-| `<project>/.rvdbg/` | `history`, `openocd.log` |
+| `<project>/.rvdbg/` | `history`, `fdx-history`, `last-images` (last chosen bundle ID), `active.toml` (generated zero-config file for PowerView toolbar and IDEs), `openocd.log` |
 | `<project>/.tracebridge/` | PowerView logs, toolbar scripts, clock HTML and trace exports |
 | `~/.config/rvdbg/flash/` | Local flash scripts |
 | `~/.config/rvdbg/clock/` | Local clock descriptions |
+| `~/.config/rvdbg/awareness/` | Local TRACE32 awareness defaults (`rustvisor-setup.cmm`, `rustvisor.men`, `rustvisor-cores.cmm`) |
 
 With `XDG_CONFIG_HOME`, libraries live under `$XDG_CONFIG_HOME/rvdbg/`. Keep licensed or confidential board material in local libraries. Public examples use fictional registers and are not working board configurations.

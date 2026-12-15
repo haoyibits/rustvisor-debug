@@ -2,7 +2,7 @@
 
 [中文](../cn/automation.md)
 
-Distinguish single commands, judged by process exit code, from persistent pipe sessions, judged by each command's end record. Fix the [configuration and images](configuration.md), record the rvdbg version, and bound waits in both cases.
+Distinguish single commands, judged by process exit code, from persistent pipe sessions, judged by each command's end record. Fix the [configuration and images](configuration.md), record the rvdbg version, and bound waits in both cases. In a zero-config workspace with multiple bundles, inspect available bundles with `rvdbg images --list --json` and pass `--images <name>` (or `--elf` / `ELF` + `EXTRA_ELF`) explicitly on commands that use images, rather than calling interactive `-p` / `--pick` or relying on `.rvdbg/last-images`.
 
 ## Single commands: check the exit code
 
@@ -51,10 +51,10 @@ For commands returning 3, save structured stdout before classifying the exit cod
 
 ## Multiple commands: an NDJSON pipe session
 
-`rvdbg --json` enables machine sessions when stdin is a pipe rather than a terminal:
+`rvdbg --json` enables machine sessions when stdin is a pipe rather than a terminal. In a zero-config workspace, pass `--images <name>` to pin the bundle at startup (or switch mid-session with `images <name>`):
 
 ```sh
-printf '%s\n' 'status' 'quit' | rvdbg --json
+printf '%s\n' 'status' 'quit' | rvdbg --images tour --json
 ```
 
 It emits ready first, then executes commands line by line, appending end after each command's own output. The following omits command results and uses illustrative values:
@@ -99,4 +99,4 @@ The default destination is `$CLAUDE_CONFIG_DIR/skills` or `~/.claude/skills`. Re
 
 Lauterbach t32mcp handles general TRACE32 breakpoints, stepping, stacks and interactive debugging; rvdbg handles deployment, specialized inspection, verification, clocks and RAM/FDX workflows. They share PowerView, which runs one PRACTICE script at a time. StellarLINK uses rvdbg/GDB; see [debugging](debugging.md).
 
-If granting agents confirmation-free commands, restrict actual arguments using the [operation effects](README.md). `check` accepts `--halt` and `ram` accepts `--write`; broad prefixes cannot classify all calls as read-only.
+If granting agents confirmation-free commands, restrict actual arguments using the [operation effects](README.md). `check` accepts `--halt`, `ram` accepts `--write` and `=` writes, and `restart` runs `reset --go`; broad prefixes cannot classify all calls as read-only. Agents must also not invoke bare `rvdbg` or `-p` / `--pick`, which start interactive terminal UIs.

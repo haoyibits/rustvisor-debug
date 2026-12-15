@@ -194,6 +194,12 @@ class Tui:
         self.col = 0
         fcntl.ioctl(self.pty if fd is None else fd, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
 
+    def resize_fullscreen(self, width, height, status_hint):
+        # Wait for the app to redraw its status bar at the new bottom row
+        # before sending input while the resize event is still pending.
+        self.resize(width, height)
+        self.until(lambda: status_hint in "".join(self.grid[-1]))
+
     def _feed_vt(self, text):
         s = self.vt_buf + text
         self.vt_buf = ""
@@ -448,7 +454,7 @@ def exercise(backend):
             tty.expect("|GOGO|", idx)
 
             # Multiline paste + resize.
-            tty.resize(76, 20)
+            tty.resize_fullscreen(76, 20, "Tab commands")
             idx = tty.send(b"\x1b[200~help halt\nhelp mem\x1b[201~\r")
             tty.expect("Usage: mem", idx)
 
@@ -500,7 +506,7 @@ def exercise(backend):
             tty.until(lambda: "Tab commands" in tty.screen_text() and "Ctrl+C stop" not in tty.screen_text())
 
             # Modeless `@el2` from rvdbg command mode opens the FDX split pane while keeping command focus.
-            tty.resize(112, 30)
+            tty.resize_fullscreen(112, 30, "Tab commands")
             idx = tty.send(b"@el2 ping\r")
             tty.expect("FDX", idx)
             tty.until(lambda: probe.target.read(0x3008, 4) != struct.pack("<I", 63))
@@ -508,14 +514,16 @@ def exercise(backend):
             # Switch into FDX mode, test mis-type guard (`cores` is blocked), then test `!status` & `Ctrl+O`.
             tty.expect("fdx:el2", tty.send(b"\x1b[Z"))
             # Even a short terminal retains the transcript and FDX beside completions.
-            tty.resize(48, 15)
+            tty.resize_fullscreen(48, 15, "⇧Tab rvdbg")
             tty.send(b"!")
             tty.until(lambda: all(part in tty.screen_text() for part in
                                  ("@el2 ping", "› FDX", "suggestions", "fdx:el2", "Tab fill")))
             tty.send(b"\x15")
-            tty.resize(112, 30)
-            tty.until(lambda: "fdx:el2" in tty.screen_text() and "suggestions" not in tty.screen_text())
-            guard_at = tty.send(b"cores\r")
+            tty.until(lambda: "suggestions" not in tty.screen_text() and "› !" not in tty.screen_text())
+            tty.resize_fullscreen(112, 30, "⇧Tab rvdbg")
+            tty.send(b"cores")
+            tty.until(lambda: "› cores" in "".join(tty.grid[-3]))
+            guard_at = tty.send(b"\r")
             tty.expect("not sent", guard_at)
             # Trigger a simulated stop record and verify live [stop] alert.
             probe.target.write(0x3400, struct.pack("<IIII", 0x53540001, 1, 0x0001, 1))

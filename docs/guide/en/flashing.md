@@ -2,7 +2,7 @@
 
 [中文](../cn/flashing.md)
 
-Confirm the [image set and backend](configuration.md) first.
+On SR6P6, `rvdbg flash` automatically detects the connected probe (Lauterbach/PowerView → TRACE32, StellarLINK → OpenOCD) and discovers flashable image bundles from `deployment*.toml` and `target/`. Run `rvdbg config` ([configuration](configuration.md)) first whenever you want to verify which images and backend will be used.
 
 | Command | When to use | Target effect |
 | --- | --- | --- |
@@ -12,7 +12,18 @@ Confirm the [image set and backend](configuration.md) first.
 
 `load` does not deploy newly compiled code. Symbols that do not match the target invalidate breakpoint locations, PC names and stack interpretation.
 
-## Declare all images together
+## Automatic bundle detection and multiple images
+
+When the current directory uniquely owns one ready bundle, or the workspace only has one ready bundle, bare `rvdbg flash` automatically selects and flashes its full EL2 + Guest image set. When multiple ready bundles exist, pick one with `--images <name|dir|latest>` or the interactive `-p` / `--pick` selector, or pass ELFs directly with `--elf` / `--extra`:
+
+```sh
+rvdbg flash                                                # unique ready bundle or rvdbg.toml
+rvdbg --images tour flash                                  # auto-discovered bundle by short name
+rvdbg -p flash                                             # interactive filterable bundle picker
+rvdbg --elf build/el2.elf --extra build/guest0.elf flash   # explicit primary and Guest ELFs
+```
+
+To pin a fixed image set in `rvdbg.toml`, declare the primary and extra images together:
 
 ```toml
 [project]
@@ -20,7 +31,7 @@ elf = "build/el2.elf"
 extra_elf = ["build/guest.elf", "build/other-guest.elf"]
 ```
 
-`flash` handles the primary and every extra image in one operation. TRACE32 `load` loads their symbols; `verify` without an ELF argument checks all of them. Bundles selected with `--images <name|dir>` or `-p`, as well as explicit `--elf <primary> --extra <guest>…`, assemble the primary and extra image set in the same way so all of them are processed together.
+Whether the image set comes from an auto-discovered bundle, `--elf`/`--extra` or `rvdbg.toml`, `flash` handles the primary and every extra image in one operation, TRACE32 `load` loads their symbols, and `verify` without an ELF argument checks all of them.
 
 TRACE32 uses `FLASH.ReProgram ALL /Erase`: script-declared sectors may be erased even when no image writes them this time. Do not replace `extra_elf` with separate hypervisor/Guest flashes or casually clear the list for a partial update.
 

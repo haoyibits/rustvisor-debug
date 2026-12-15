@@ -2,7 +2,7 @@
 
 [English](../en/flashing.md)
 
-先用[配置检查](configuration.md)确认镜像集合和后端。这里的三个命令解决不同问题：
+在 SR6P6 上，`rvdbg flash` 会自动检测当前连接的调试器（Lauterbach / PowerView 走 TRACE32，StellarLINK 走 OpenOCD），并从 `deployment*.toml` 与 `target/` 自动发现镜像包；不确定当前会操作哪套镜像或哪个后端时，先用[配置检查](configuration.md)确认。这里的三个命令解决不同问题：
 
 | 命令 | 使用时机 | 目标影响 |
 | --- | --- | --- |
@@ -12,7 +12,18 @@
 
 如果重新编译改变了程序内容，`load` 不会把新程序写进板子。符号与目标代码不一致时，断点、PC 符号和栈解释都会失真。
 
-## 多个镜像要一起声明
+## 自动发现镜像包与多镜像烧录
+
+当当前目录唯一对应一个就绪镜像包，或整个工作区只有一个就绪镜像包时，直接执行 `rvdbg flash` 会自动选中该镜像包的完整 EL2 + Guest 集合并烧录；工作区存在多个就绪镜像包时，用 `--images <名称|目录|latest>` 或交互式选择器 `-p` / `--pick` 指定，或用 `--elf` / `--extra` 直接给出文件：
+
+```sh
+rvdbg flash                                                # 唯一就绪镜像包，或已有 rvdbg.toml
+rvdbg --images tour flash                                  # 按自动发现的镜像包短名烧录
+rvdbg -p flash                                             # 交互式过滤选择镜像包并烧录
+rvdbg --elf build/el2.elf --extra build/guest0.elf flash   # 直接指定主镜像与额外镜像
+```
+
+如果项目希望固定默认镜像集合，也可以在 `rvdbg.toml` 中一起声明主镜像和额外镜像：
 
 ```toml
 [project]
@@ -20,7 +31,7 @@ elf = "build/el2.elf"
 extra_elf = ["build/guest.elf", "build/other-guest.elf"]
 ```
 
-`flash` 一次处理主镜像和所有额外镜像；TRACE32 的 `load` 也加载它们的符号；不带 ELF 参数的 `verify` 依次检查整个集合。通过 `--images <名称|目录>`、`-p` 选择镜像包，或用 `--elf <主镜像> --extra <Guest>…` 显式指定镜像时，组合出的主镜像与额外镜像集合同样按这一套规则一起处理。
+无论镜像集合来自自动发现的镜像包、`--elf`/`--extra` 还是 `rvdbg.toml`，`flash` 都会一次处理主镜像和所有额外镜像；TRACE32 的 `load` 也加载它们的符号；不带 ELF 参数的 `verify` 依次检查整个集合。
 
 TRACE32 使用 `FLASH.ReProgram ALL /Erase`：烧录脚本声明的扇区即使这次没有镜像写入，也可能被擦除。因此不要把 hypervisor 和 Guest 分成两次烧录来替代 `extra_elf`，也不要为了临时烧一个镜像而随意清空列表。
 

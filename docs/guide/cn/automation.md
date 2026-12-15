@@ -4,6 +4,27 @@
 
 自动化首先要区分两种调用：一次性命令靠进程退出码判断；长期管道会话靠每条命令的结束记录判断。二者都应固定[配置与镜像](configuration.md)，记录 rvdbg 版本，并为等待操作设置期限。在没有 `rvdbg.toml` 且存在多个镜像包的零配置工作区中，脚本应先通过 `rvdbg images --list --json` 发现可用镜像包，并对涉及镜像的命令显式传入 `--images <名称>`（或 `--elf` / `ELF` + `EXTRA_ELF`），不要调用交互式的 `-p` / `--pick` 或依赖 `.rvdbg/last-images`。
 
+## 脚本怎样确认镜像包？
+
+先运行 `rvdbg images --list --json`。即使没有就绪包，列举成功也会返回 0。下面的例子只检查本地文件，把 `tour` 换成实际的完整 ID。
+
+```python
+import json
+import subprocess
+
+raw = subprocess.check_output(["rvdbg", "images", "--list", "--json"], text=True)
+bundles = json.loads(raw)["result"]["bundles"]
+matches = [b for b in bundles if b["id"] == "tour"]
+if len(matches) != 1:
+    raise SystemExit(f"Expected one tour bundle, found {len(matches)}")
+bundle = matches[0]
+if not bundle["ready"]:
+    raise SystemExit(bundle["missing"])
+print(bundle["elf"], *bundle["extra_elf"], sep="\n")
+```
+
+`ready` 只表示所列文件齐全。需要精确复用这些路径时，把 `elf` 传给 `--elf`，并按原顺序为每个 `extra_elf` 追加一次 `--extra`。避免两次调用之间重新构建导致 `latest` 指向另一套镜像。
+
 ## 一次性命令：先检查退出码
 
 ```sh
@@ -60,12 +81,12 @@ printf '%s\n' 'status' 'quit' | rvdbg --images tour --json
 首先输出 ready 记录，再逐行执行命令，并在每条命令自己的输出后追加 end 记录。以下省略了命令结果，值仅作示意：
 
 ```json
-{"ready":true,"version":"0.1.25","config":"/work/project/rvdbg.toml","backend":"openocd","reason":"..."}
+{"ready":true,"version":"0.1.49","config":"/work/project/rvdbg.toml","backend":"openocd","reason":"..."}
 {"end":"status","ok":true,"exit_code":0,"error":null}
 {"end":"quit","ok":true,"exit_code":0,"error":null}
 ```
 
-`ready: true` 表示进入协议循环，不代表目标检查成功；还需要检查 `backend`、连接信息和实际命令结果。未能确定后端时 `backend` 可以为 null。
+管道会话的 `ready: true` 表示协议循环已启动。零配置时，`config` 可以指向并不存在的 `<工作区>/rvdbg.toml`。需要核实镜像时，先发送 `images`，检查 `result.from` 和 `result.images` 中的 `name`、`path`、`exists`。后端未确定时 `backend` 可以为 null，链接状态未知时 `open` 也可以为 null。
 
 客户端按下面的顺序驱动：
 

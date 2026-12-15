@@ -14,7 +14,9 @@ Explicit selection bypasses discovery, not physical connection requirements. A s
 
 **Symptoms:** `multiple image bundles available (…); pass --images <name> or --pick`, or `no flashable image bundles found under …`.
 
-In zero-config mode without `rvdbg.toml`, one-shot commands refuse to guess when multiple ready bundles exist and the current directory does not uniquely own one. Run `rvdbg images --list` (add `--runs` for historical `target/board-tests/run/` archives) to see available bundle IDs, then pass `--images <name>`, `-p` / `--pick`, or `--elf <path> [--extra <path>…]`; or run `rvdbg init` to pin defaults in `rvdbg.toml`. See [configuration](configuration.md) for discovery rules.
+1. Run `rvdbg images --list`. Add `--runs` for historical archives. If a listed project is unavailable for automatic selection, inspect its `missing` array with `rvdbg images --list --json` and build the missing files.
+2. With several ready bundles, inspect the selection using `rvdbg -p config` or name one with `rvdbg --images tour config`. Pass the same ID to `flash` and `verify`. The `(last)` marker alone does not select a bundle for a one-shot flash.
+3. If old paths persist, look for an ancestor `rvdbg.toml` and check `ELF`, `EXTRA_ELF` and `PROJECT_ROOT` in your shell. Even empty variables can disable auto-selection. See [configuration](configuration.md).
 
 ## TRACE32 port responds but connection fails
 

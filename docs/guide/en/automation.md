@@ -4,6 +4,27 @@
 
 Distinguish single commands, judged by process exit code, from persistent pipe sessions, judged by each command's end record. Fix the [configuration and images](configuration.md), record the rvdbg version, and bound waits in both cases. In a zero-config workspace with multiple bundles, inspect available bundles with `rvdbg images --list --json` and pass `--images <name>` (or `--elf` / `ELF` + `EXTRA_ELF`) explicitly on commands that use images, rather than calling interactive `-p` / `--pick` or relying on `.rvdbg/last-images`.
 
+## Check a bundle before starting a script
+
+Run `rvdbg images --list --json`. A successful listing returns 0 even if no bundle is ready. This example checks local files only. Replace `tour` with the full ID.
+
+```python
+import json
+import subprocess
+
+raw = subprocess.check_output(["rvdbg", "images", "--list", "--json"], text=True)
+bundles = json.loads(raw)["result"]["bundles"]
+matches = [b for b in bundles if b["id"] == "tour"]
+if len(matches) != 1:
+    raise SystemExit(f"Expected one tour bundle, found {len(matches)}")
+bundle = matches[0]
+if not bundle["ready"]:
+    raise SystemExit(bundle["missing"])
+print(bundle["elf"], *bundle["extra_elf"], sep="\n")
+```
+
+Bundle `ready` indicates that the listed files exist. To reuse these paths, pass `elf` to `--elf` and append one `--extra` per `extra_elf` entry in order. A rebuild between invocations can change the bundle selected by `latest`.
+
 ## Single commands: check the exit code
 
 ```sh
@@ -60,12 +81,12 @@ printf '%s\n' 'status' 'quit' | rvdbg --images tour --json
 It emits ready first, then executes commands line by line, appending end after each command's own output. The following omits command results and uses illustrative values:
 
 ```json
-{"ready":true,"version":"0.1.25","config":"/work/project/rvdbg.toml","backend":"openocd","reason":"..."}
+{"ready":true,"version":"0.1.49","config":"/work/project/rvdbg.toml","backend":"openocd","reason":"..."}
 {"end":"status","ok":true,"exit_code":0,"error":null}
 {"end":"quit","ok":true,"exit_code":0,"error":null}
 ```
 
-`ready: true` means the protocol loop started, not that target checks passed. Check `backend`, connection information and actual results. An undetermined backend can be null.
+Session `ready: true` means the protocol loop has started. In zero-config mode, `config` can name a nonexistent `<workspace>/rvdbg.toml`. Send `images` first to check `result.from` and the `name`, `path` and `exists` fields in `result.images`. An undetermined `backend` and an unknown link state (`open`) can both be null.
 
 Drive the process as follows:
 

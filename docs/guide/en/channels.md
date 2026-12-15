@@ -46,7 +46,17 @@ rvdbg fdx --guest 0
 rvdbg fdx --all
 ```
 
-The first command uses the primary ELF, named `el2`. `--guest 0` (or `--guest guest0`) means the first `project.extra_elf` entry, not VMID 0 or hardware core 0. `--all` watches every image's link at once. In interactive mode each input line is one packet, and received packets print one per line. On a terminal the input line has history and Tab completion (the words of the target's reply to `help`), received packets start with `< ` and are printed above the line being typed; through a pipe the lines are the bare packets. The terminal follows a link reopened after target reset.
+The primary image is `el2`. Extra images are numbered consecutively from zero in `deployment.guests` order for a deployment, in `extra_elf` or `--extra` order for explicit lists, or by ascending file slot for a scanned build directory.
+
+For example, consider a directory containing only `hypervisor`, `guest0.elf` and `guest2.elf`. Check names and paths with `rvdbg --images tour images` before using the selectors below. The numbers are independent of VMIDs and physical cores.
+
+| File | FDX selection | TUI command mode |
+| --- | --- | --- |
+| `hypervisor` | `fdx` | `@el2` |
+| `guest0.elf` | `fdx --guest 0` | `@0` |
+| `guest2.elf` | `fdx --guest 1` | `@1` |
+
+`--all` watches every image's link at once. In interactive mode each input line is one packet, and received packets print one per line. On a terminal the input line has history and Tab completion (the words of the target's reply to `help`), received packets start with `< ` and are printed above the line being typed; through a pipe the lines are the bare packets. The terminal follows a link reopened after target reset.
 
 In the interactive `rvdbg` TUI, you can send FDX packets directly from command mode via `@el2 …`, `@0 …`, `@0..2 …`, or `@3,4 …` (auto-opening the FDX pane without stealing command focus), or open/focus it via `fdx` / `fdx --all` / `Shift+Tab` (`F6`). The monitor (right-hand split pane on wide fullscreen terminals, or collapsible `Ctrl+O` drawer; both transcript and FDX logs stay visible on short terminals) polls `RUSTVISOR_STOP_RECORDS` every 250 ms for live `[stop]` alerts, highlights errors, crashes and `[stop]` alerts in red and warnings, wait notices and unsent/guard hints in yellow (`NO_COLOR` keeps plain text), supports independent drag-to-copy in fullscreen, guards against mis-typed `rvdbg` commands (`!cmd` runs a debugger command; `:send <text>` sends literally), pauses during `run-until`, discards queued packets and closes open links on `reset`/`restart`, and resumes when firmware reopens them.
 

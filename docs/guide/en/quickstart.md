@@ -62,7 +62,9 @@ cd ~/work/rustvisor-sdk
 rvdbg images --list
 ```
 
-Select a bundle with `--images <name|dir|latest>` (for example `rvdbg --images tour flash`), open the filterable terminal picker with `-p` / `--pick` (`rvdbg -p flash`), or pass arbitrary ELFs directly with `--elf <primary> [--extra <guest>…]`. When the current directory uniquely owns one ready bundle, or the workspace only has one ready bundle, rvdbg selects it automatically.
+Replace `tour` throughout this page with the ID of a built bundle. Run `rvdbg -p config` to filter the list, confirm with Enter and inspect the configuration. If you know the ID, run `rvdbg --images tour config`. Both commands leave Flash unchanged.
+
+For your own ELFs, use `rvdbg --elf build/el2.elf --extra build/guest0.elf config`. Repeat `--extra` for each additional image. Keep the same arguments on subsequent commands.
 
 Generate `rvdbg.toml` only when you want to pin project settings or override crystal frequencies, ports, probe options or another board:
 
@@ -98,16 +100,16 @@ A successful `config` check does not validate target power, JTAG or Flash operat
 
 ## Flash and inspect
 
-After confirming the images and board (in a multi-bundle zero-config workspace, pass the same `--images <name>` or `-p` to one-shot commands, or start bare `rvdbg` to pick the bundle once for the whole session):
+After confirming the images and board, run each command only if the previous one succeeded. To keep using StellarLINK, add `--backend openocd` to every command. Omit `--images tour` throughout if using the images configured in `rvdbg.toml`.
 
 ```sh
 rvdbg --images tour flash
 rvdbg --images tour verify
-rvdbg status
+rvdbg --images tour status
 ```
 
 `flash` erases/writes and resets the target, running it after normal completion. Without an explicit path, `verify` checks every configured image; exit code 0 means the loadable contents match. `status` reports running/halted state and PC/CPSR when halted.
 
 A content match does not prove successful boot or correct application behavior. Continue with [RTT](channels.md) or [project checks](inspection.md). On failure, use [troubleshooting](troubleshooting.md); skipping verification or enabling OTP writes is not a general fix.
 
-Run `rvdbg vscode` for IDE configuration or bare `rvdbg` for an [interactive session](debugging.md).
+Run `rvdbg --images tour vscode` for IDE configuration or `rvdbg --images tour` for an [interactive session](debugging.md).

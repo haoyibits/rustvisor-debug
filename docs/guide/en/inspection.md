@@ -24,7 +24,7 @@ After recording the result, decide whether to resume, reset or redeploy using [d
 ## Why did a core stop, without halting?
 
 ```sh
-rvdbg cores
+rvdbg --images tour cores     # replace tour with the bundle running on the board
 ```
 
 `cores` reads the hypervisor's stop records (`RUSTVISOR_STOP_RECORDS` of the primary image, one per core slot) and every image's FDX link from RAM while the cores run. A complete record names the core and the cause as rustvisor-sdk's offline decoder does, with the image symbol of a fault's PC, e.g. `C0C0 stopped: Fault: Guest Other fault, pc 0x28010020 (_start), …`. The other cores keep running; `halt` and `fault` give the exception registers when you need them. A record from before the image's startup ran is not read as a stop. `--json` gives each slot's fields.
@@ -40,16 +40,19 @@ rvdbg cores
 
 ```sh
 rvdbg mem my_buffer 4
+rvdbg mem guest1:MAILBOX+0x3c
 rvdbg ram 0..2:MAILBOX+0x3c
-rvdbg ram 0..2:MAILBOX+0x3c = GOGO
 rvdbg --backend trace32 reg HSR HSCTLR.C
 ```
 
 `ram` accesses TRACE32 `AD:` or StellarLINK MEM-AP while cores run. Alignment/range checks cannot establish that an address is ordinary RAM; consult the project's layout. A multiword buffer concurrently updated by firmware is not necessarily a consistent snapshot. Use a firmware protocol or explicit halt as appropriate.
 
+If a symbol has different addresses across images, `ram MAILBOX` lists the conflict. Use `guest1:MAILBOX` for the second extra image, following [FDX numbering](channels.md). `mem` accepts a single image. The range in `ram 0..2:MAILBOX+0x3c` accesses 60 bytes past each of the first three Guests’ own symbols. Check each address before writing to a range.
+
 For ordinary RAM you control:
 
 ```sh
+rvdbg ram 0..2:MAILBOX+0x3c = GOGO
 rvdbg ram my_buffer --write 0x12345678 0
 ```
 

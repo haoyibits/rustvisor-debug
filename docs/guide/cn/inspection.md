@@ -24,7 +24,7 @@ StellarLINK 的核心及协处理器寄存器读取要求核停着，Hyp 寄存�
 ## 不停核，看某个核为什么停了
 
 ```sh
-rvdbg cores
+rvdbg --images tour cores     # 将 tour 换成板上程序对应的镜像包
 ```
 
 `cores` 在各核运行时从 RAM 读出 hypervisor 的停止记录（主镜像的 `RUSTVISOR_STOP_RECORDS`，每个核槽一条）和所有镜像的 FDX 链接。完整的记录按 rustvisor-sdk 离线解码器的方式给出核和原因，故障的 PC 带镜像符号，例如 `C0C0 stopped: Fault: Guest Other fault, pc 0x28010020 (_start), …`。其他核继续运行；需要异常寄存器时再用 `halt` 和 `fault`。镜像启动代码运行之前的内容不会被当作停止记录。`--json` 给出每个槽的字段。
@@ -40,16 +40,19 @@ rvdbg cores
 
 ```sh
 rvdbg mem my_buffer 4
+rvdbg mem guest1:MAILBOX+0x3c
 rvdbg ram 0..2:MAILBOX+0x3c
-rvdbg ram 0..2:MAILBOX+0x3c = GOGO
 rvdbg --backend trace32 reg HSR HSCTLR.C
 ```
 
 `ram` 在运行中通过 TRACE32 `AD:` 或 StellarLINK MEM-AP 访问，不经过逐个寄存器表达式求值。地址和长度检查不能证明这片区域确实是普通 RAM；应由项目内存布局确认。目标正在更新的多字缓冲区也不保证是同一时刻的一致快照，需要固件协议或显式停核配合。
 
+如果多个镜像中的同名符号地址不同，`ram MAILBOX` 会列出冲突。用 `guest1:MAILBOX` 限定第二个额外镜像，编号与 [FDX](channels.md) 一致。`mem` 每次只接受一个镜像，`ram 0..2:MAILBOX+0x3c` 则依次访问前三个 Guest 各自符号之后 60 字节的位置。执行范围写入前，请先逐一核对地址。
+
 写入示例只用于自己控制的普通 RAM：
 
 ```sh
+rvdbg ram 0..2:MAILBOX+0x3c = GOGO
 rvdbg ram my_buffer --write 0x12345678 0
 ```
 

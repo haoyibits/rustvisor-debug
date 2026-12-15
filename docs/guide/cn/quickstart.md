@@ -62,7 +62,9 @@ cd ~/work/rustvisor-sdk
 rvdbg images --list
 ```
 
-通过 `--images <名称|目录|latest>` 指定要使用的镜像包（例如 `rvdbg --images tour flash`），用 `-p` / `--pick` 在终端弹出可输入过滤的选择器（`rvdbg -p flash`），或用 `--elf <主镜像> [--extra <Guest>…]` 直接指定 ELF。如果当前目录唯一对应一个就绪镜像包，或整个工作区只有一个就绪镜像包，rvdbg 会自动选中它。
+以下用 `tour` 代表列表里已构建的镜像包，请替换成自己的 ID。先用 `rvdbg -p config` 打开选择器，输入关键词过滤，按 Enter 确认并查看配置。也可以直接用 `rvdbg --images tour config`。这两条命令都不会烧录。
+
+如果使用自己的 ELF，改用 `rvdbg --elf build/el2.elf --extra build/guest0.elf config`。每个额外镜像都要写一次 `--extra`。后续命令沿用同一组参数。
 
 需要固定项目配置，或者覆盖晶振、端口、探针参数以及换用非 SR6P6 板子时，再生成 `rvdbg.toml`：
 
@@ -98,16 +100,16 @@ rvdbg --backend openocd --images tour config
 
 ## 烧录并确认结果
 
-确认镜像和目标板正确后执行（无 `rvdbg.toml` 且工作区存在多个镜像包时，一次性命令需要传入相同的 `--images <名称>` 或 `-p`，也可以直接运行裸 `rvdbg` 在交互会话中一次选定）：
+确认镜像和目标板后，按顺序执行以下命令，每一步成功后再继续。若要固定使用 StellarLINK，请在每条命令中都加上 `--backend openocd`。使用已配置的 `rvdbg.toml` 时，去掉下面的 `--images tour`。
 
 ```sh
 rvdbg --images tour flash
 rvdbg --images tour verify
-rvdbg status
+rvdbg --images tour status
 ```
 
 `flash` 会擦写并复位目标，正常完成后运行程序。`verify` 不带路径时检查全部已配置镜像；退出码 0 表示可加载内容与目标一致。`status` 显示目标在运行还是停着，停着时还会显示 PC/CPSR。
 
 `verify` 一致说明镜像内容一致，不能单独证明启动成功或业务逻辑正确。需要观察日志或项目验收条件时，继续看[RTT](channels.md)和[检查文件](inspection.md)。烧录失败时先看[排障](troubleshooting.md)，不要用跳过验证或写 OTP 来替代定位问题。
 
-接下来可用 `rvdbg vscode` 生成 IDE 配置，或直接运行 `rvdbg` 进入[交互会话](debugging.md)。
+接下来可用 `rvdbg --images tour vscode` 生成 IDE 配置，或直接运行 `rvdbg --images tour` 进入[交互会话](debugging.md)。

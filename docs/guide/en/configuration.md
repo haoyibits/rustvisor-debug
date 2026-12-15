@@ -127,9 +127,25 @@ Ways to choose images on the command line (both backends, taking precedence over
 - `-p` / `--pick`: opens a filterable terminal picker (type to filter, `↑`/`↓` to move, `Enter` to confirm) and records the choice in `.rvdbg/last-images`.
 - `--elf <primary> [--extra <guest>…]`: specifies arbitrary primary and repeatable Guest ELFs directly without a manifest or bundle directory.
 
-In zero-config mode, rvdbg auto-selects a bundle only when the current directory uniquely owns one ready bundle or the workspace has a single ready bundle. When multiple ready bundles exist, one-shot commands that need images (`flash`, `load`, `verify`, `cores`, `fdx`, `debug`, `vscode`, `rustrover`) refuse to guess and ask for `--images` or `-p`, while interactive `rvdbg` opens the bundle picker on startup.
+### Which bundle wins?
 
-In an interactive session, `images <name|dir|latest>` (with live post-space suggestions after `images `) or `/images` switches bundles. Bare `rvdbg images` lists the images currently in use, their origin and each one's FDX link state (open or closed when a probe answers).
+Check `ELF`, `EXTRA_ELF` and `PROJECT_ROOT` first. The presence of any of these variables, even with an empty value, disables zero-config auto-selection. Run `unset ELF EXTRA_ELF PROJECT_ROOT` in the current shell to clear them. An existing `rvdbg.toml` supplies the default images.
+
+Without those overrides, rvdbg first looks for exactly one ready project matching the **current subdirectory**. This step excludes the workspace root. Otherwise it selects the only ready bundle in the workspace, if there is just one. When several remain, the startup mode matters.
+
+| Invocation | Multiple ready bundles with no selection |
+| --- | --- |
+| One-shot command | `flash`, `load`, `cores`, `debug`, `vscode`, `rustrover`, `verify` without a file and `fdx` without `--address` require a choice. Use `--images`, `-p` or `--elf`. |
+| Interactive terminal running `rvdbg` | The picker opens with the previous choice preferred if still ready. |
+| Pipe or plain text session | Uses the previous choice if still ready, otherwise the first ready entry. Pin the images at startup in [automation](automation.md). |
+
+`--images latest` ranks ready bundles by the most recently modified ELF in each. If none are ready, it can return the first entry, so check for missing files. `--elf` replaces the entire set. Omitting `--extra` selects only the primary image. Relative paths for both ELF options start at the current working directory.
+
+### Confirm the active images
+
+`rvdbg images --list` lists local candidates. Run `rvdbg --images tour images` to see the selected source, paths and FDX states. A dash (`-`) means the link state was unavailable. `no RUSTVISOR_FDX` means the default link symbol was absent. In zero-config mode with no selection, one-shot `rvdbg images` falls back to listing candidates.
+
+In a session, switch with `images tour`, then check with `images`. The TUI also offers the `/images` picker and live suggestions after `images `. Switching changes the local files used by subsequent commands. The board keeps its existing program.
 
 ## Local files
 

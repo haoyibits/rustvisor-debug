@@ -14,7 +14,7 @@ On SR6P6, `rvdbg flash` automatically detects the connected probe (Lauterbach/Po
 
 ## Automatic bundle detection and multiple images
 
-When the current directory uniquely owns one ready bundle, or the workspace only has one ready bundle, bare `rvdbg flash` automatically selects and flashes its full EL2 + Guest image set. When multiple ready bundles exist, pick one with `--images <name|dir|latest>` or the interactive `-p` / `--pick` selector, or pass ELFs directly with `--elf` / `--extra`:
+With zero configuration and no image environment overrides, `rvdbg flash` uses the unique ready project matching the current subdirectory, or the only ready bundle in the workspace. If several remain, inspect `rvdbg images --list` first. Choose **one** of the commands below. Each performs a flash operation.
 
 ```sh
 rvdbg flash                                                # unique ready bundle or rvdbg.toml

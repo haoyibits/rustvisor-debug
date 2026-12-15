@@ -10,7 +10,7 @@
 
 命令第一次出现时解释它改变什么。特别区分烧录、复位、停核、加载符号、运行中 RAM 访问和固件消息。普通 RAM 示例不能推广到 MMIO；示例地址、符号、协议消息和虚构寄存器要明确说明需要替换。
 
-CLI 默认值、选项及行为先核对当前实现，再修改手册。主要依据是 [CLI 定义](https://github.com/haoyibits/rustvisor-debug/blob/main/crates/rustvisor-debug/src/main.rs)、[初始化模板](https://github.com/haoyibits/rustvisor-debug/blob/main/crates/rustvisor-debug/src/init.rs)、[配置解析](https://github.com/haoyibits/rustvisor-debug/blob/main/crates/rustvisor-debug/src/config.rs)、[会话协议](https://github.com/haoyibits/rustvisor-debug/blob/main/crates/rustvisor-debug/src/session.rs)及对应后端。网页链接的 `main` 跟随仓库主线；排查特定发布版本时，应切到对应 tag/commit 核对。
+CLI 默认值、选项及行为先核对当前实现，再修改手册。主要依据是 [CLI 定义](https://github.com/haoyibits/rustvisor-debug/blob/main/crates/rustvisor-debug/src/main.rs)、[初始化模板](https://github.com/haoyibits/rustvisor-debug/blob/main/crates/rustvisor-debug/src/config.rs#L1347)、[配置解析](https://github.com/haoyibits/rustvisor-debug/blob/main/crates/rustvisor-debug/src/config.rs)、[会话协议](https://github.com/haoyibits/rustvisor-debug/blob/main/crates/rustvisor-debug/src/session.rs)及对应后端。网页链接的 `main` 跟随仓库主线；排查特定发布版本时，应切到对应 tag/commit 核对。
 
 源码和模拟测试说明实现及预期，不说明某次板上操作已通过。声称上板验证时，应给日期、镜像、后端、判据和记录位置；本手册的命令与输出示例不作为实测记录。
 
@@ -37,6 +37,6 @@ python -m unittest discover -s tools/docs -p 'test_*.py'
 tools/docs/build.sh
 ```
 
-`build.sh` 把两本手册和语言选择页构建到 `target/guide/`，并检查所有生成的链接：语言入口为 `index.html`，中文打开 `cn/index.html`，英文打开 `en/index.html`。需要自动重建预览一本时执行 `mdbook serve docs/guide/cn --open`（此时语言切换链接指向另一本，`serve` 不会构建它）。网站地址是 <https://rvdbg.docs.haoyichen.com>，CI 从 `main` 自动部署；本地部署在 `build.sh` 之后执行 `cd docs && npx wrangler deploy`。启动 mdBook 时应保持虚拟环境激活，因为它通过 `python3` 调用预处理器。构建过程的依赖机制见 [mdBook 预处理器说明](https://rust-lang.github.io/mdBook/format/configuration/preprocessors.html)。
+`build.sh` 把两本手册和语言选择页构建到 `target/guide/`，并检查所有生成的链接：语言入口为 `index.html`，中文打开 `cn/index.html`，英文打开 `en/index.html`。需要自动重建预览一本时执行 `mdbook serve docs/guide/cn --open`（此时语言切换链接指向另一本，`serve` 不会构建它）。网站地址是 <https://rvdbg.docs.haoyichen.com>，推送到 `main` 后，CI 在配置了 `CLOUDFLARE_API_TOKEN` 时才会执行部署，未配置时仅上传构建产物；本地部署在 `build.sh` 之后执行 `cd docs && npx wrangler deploy`。启动 mdBook 时应保持虚拟环境激活，因为它通过 `python3` 调用预处理器。构建过程的依赖机制见 [mdBook 预处理器说明](https://rust-lang.github.io/mdBook/format/configuration/preprocessors.html)。
 
 交稿前检查目录、页面间跳转、反向链接和长表格显示，并执行 `git diff --check`。HTML 检查确认生成文件和片段链接有效；它不验证外部网站可达性，也不代替实际操作命令的板级验证。

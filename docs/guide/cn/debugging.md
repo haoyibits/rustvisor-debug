@@ -78,7 +78,7 @@ arm-none-eabi-gdb build/el2.elf -ex 'target extended-remote :3333'
 
 ## 终端界面（TUI）与交互会话
 
-在交互终端里直接运行裸 `rvdbg`，默认进入全屏无闪烁 TUI；需要保留终端原生滚动回溯时用 `rvdbg --inline`（或 `--tui=inline`），会话中按 `Alt+F` 或输入 `/inline`、`/fullscreen` 可在保留完整输出历史的情况下随时切换。在零配置工作区存在多个就绪镜像包时，启动会自动弹出可输入过滤的镜像包选择器（默认选中 `.rvdbg/last-images`）。通过管道、`rvdbg --json` 或 `TERM=dumb` 启动时，自动退回纯文本逐行流模式。
+在交互终端里直接运行裸 `rvdbg`，默认进入全屏无闪烁 TUI；需要保留终端原生滚动回溯时用 `rvdbg --inline`（或 `--tui=inline`），会话中按 `Alt+F` 或输入 `/inline`、`/fullscreen` 可在保留完整输出历史的情况下随时切换。零配置下有多个就绪包且未能按当前子目录确定唯一项目时，启动会自动弹出可输入过滤的镜像包选择器（优先预选上次仍就绪的镜像包）。通过管道、`rvdbg --json` 或 `TERM=dumb` 启动时，自动退回纯文本逐行流模式。
 
 直接输入命令即可弹出实时模糊命令面板、行内暗色提示和空格后的参数/选项联想（子命令 `--flag`、`mem`/`ram`/`run-until` 的 `[镜像:]符号` 含 `SHN_ABS` 符号、`reg` 常用系统寄存器、`@目标` FDX 选择器，以及 `images` 自动发现的镜像包）。无必填参数的命令按一次 `Enter` 直接执行；输入参数时用 `Tab` 或 `↑`/`↓` 选择补全项，`Esc` 关闭建议或清空草稿。斜杠动作 `/images`、`/backend`、`/fdx` 打开交互选择器，`/clear` 清屏，`/copy` 复制最近输出，`/mouse` 切换鼠标捕获。
 

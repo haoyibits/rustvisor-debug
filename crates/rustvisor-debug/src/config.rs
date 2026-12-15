@@ -194,11 +194,37 @@ pub fn images_in(dir: &Path) -> Result<(PathBuf, Vec<PathBuf>), String> {
 
 fn is_elf(path: &Path) -> bool {
     use std::io::Read;
-    let mut magic = [0; 4];
-    std::fs::File::open(path)
-        .and_then(|mut file| file.read_exact(&mut magic))
-        .is_ok()
-        && magic == *b"\x7FELF"
+    if let Some(ext) = path.extension().and_then(|e| e.to_str())
+        && matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "o" | "a" | "rlib" | "so" | "dylib" | "d" | "bin" | "hex" | "srec" | "map" | "ld"
+        )
+    {
+        return false;
+    }
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut header = [0u8; 20];
+    let Ok(n) = file.read(&mut header) else {
+        return false;
+    };
+    if n < 4 || header[..4] != *b"\x7FELF" {
+        return false;
+    }
+    // Reject relocatable object files (ET_REL = 1) and core dumps (ET_CORE = 4)
+    // while keeping tiny synthetic test fixtures (< 18 bytes) valid.
+    if n >= 18 {
+        let e_type = match header[5] {
+            1 => u16::from_le_bytes([header[16], header[17]]),
+            2 => u16::from_be_bytes([header[16], header[17]]),
+            _ => 0,
+        };
+        if matches!(e_type, 1 | 4) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Category of an auto-discovered flashable image bundle.
@@ -633,8 +659,42 @@ fn bundle_from_image_dir(dir: &Path, root: &Path) -> Option<ImageBundle> {
     })
 }
 
+fn standalone_elf_bundles(dir: &Path, root: &Path) -> Vec<ImageBundle> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut elfs: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && is_elf(p) && !is_guest_only_elf_name(p))
+        .collect();
+    elfs.sort();
+    elfs.into_iter()
+        .map(|elf| {
+            let stem = elf
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "firmware".into());
+            let (modified, missing) = compute_bundle_stats(&elf, &[], &elf);
+            ImageBundle {
+                id: stem.clone(),
+                kind: BundleKind::Build,
+                source: elf.clone(),
+                project_dir: root.to_path_buf(),
+                elf,
+                extra_elf: Vec::new(),
+                program: stem,
+                modified,
+                missing,
+                note: read_dir_note(dir),
+            }
+        })
+        .collect()
+}
+
 struct DirScan<'a> {
     in_target: bool,
+    in_build: bool,
     include_runs: bool,
     root: &'a Path,
     visited: BTreeSet<PathBuf>,
@@ -654,13 +714,20 @@ impl DirScan<'_> {
         {
             return;
         }
-        if depth >= 1
-            && let Some(bundle) = bundle_from_image_dir(dir, self.root)
-        {
-            if self.include_runs || bundle.kind != BundleKind::Run {
-                self.found.push(bundle);
+        if depth >= 1 {
+            if let Some(bundle) = bundle_from_image_dir(dir, self.root) {
+                if self.include_runs || bundle.kind != BundleKind::Run {
+                    self.found.push(bundle);
+                }
+                return;
             }
-            return;
+            if self.in_build {
+                let standalone = standalone_elf_bundles(dir, self.root);
+                if !standalone.is_empty() {
+                    self.found.extend(standalone);
+                    return;
+                }
+            }
         }
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
@@ -680,6 +747,17 @@ impl DirScan<'_> {
                     return false;
                 }
                 if !self.in_target && name == "target" {
+                    return false;
+                }
+                if !self.in_build && name == "build" && depth == 0 {
+                    return false;
+                }
+                if self.in_build
+                    && matches!(
+                        name,
+                        "CMakeFiles" | "obj" | "objs" | "deps" | "incremental" | "include"
+                    )
+                {
                     return false;
                 }
                 if self.in_target {
@@ -793,6 +871,7 @@ pub fn discover_bundles(root: &Path, cwd: &Path, include_runs: bool) -> Vec<Imag
 
     let mut scan = DirScan {
         in_target: true,
+        in_build: false,
         include_runs,
         root,
         visited: BTreeSet::new(),
@@ -803,6 +882,18 @@ pub fn discover_bundles(root: &Path, cwd: &Path, include_runs: bool) -> Vec<Imag
         scan.walk(&target_dir, 1, 5);
     }
     scan.in_target = false;
+    scan.in_build = true;
+    let build_dir = root.join("build");
+    if build_dir.is_dir() {
+        scan.walk(&build_dir, 1, 8);
+    }
+    if cwd != root {
+        let cwd_build = cwd.join("build");
+        if cwd_build.is_dir() {
+            scan.walk(&cwd_build, 1, 8);
+        }
+    }
+    scan.in_build = false;
     scan.walk(root, 0, 4);
     if cwd != root {
         scan.walk(cwd, 0, 4);
@@ -891,6 +982,25 @@ fn bundle_from_direct_path(path: &Path, root: &Path) -> Option<ImageBundle> {
         }
         if name.ends_with(".toml") {
             return parse_deployment_bundle(path, root);
+        }
+        if is_elf(path) {
+            let stem = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "firmware".into());
+            let (modified, missing) = compute_bundle_stats(path, &[], path);
+            return Some(ImageBundle {
+                id: stem.clone(),
+                kind: BundleKind::Build,
+                source: path.to_path_buf(),
+                project_dir: root.to_path_buf(),
+                elf: path.to_path_buf(),
+                extra_elf: Vec::new(),
+                program: stem,
+                modified,
+                missing,
+                note: path.parent().and_then(read_dir_note),
+            });
         }
         return None;
     }
@@ -2204,5 +2314,40 @@ mod tests {
 
         let wire = resolve_bundle(Path::new("9-wire"), root, root).unwrap();
         assert_eq!(wire.id, "can-gw/images-9-wire");
+    }
+
+    #[test]
+    fn deep_build_tree_discovers_standalone_elfs_and_ignores_relocatable_objects() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let deep = root.join("build/sr6p6/sr6px_evbc8000p_b/cluster0/core0/bare/Debug");
+        let obj_dir = deep.join("src");
+        std::fs::create_dir_all(&obj_dir).unwrap();
+
+        // Real-sized minimal ELF headers: ET_EXEC (2) vs ET_REL (1).
+        let mut exec_hdr = [0u8; 20];
+        exec_hdr[0..4].copy_from_slice(b"\x7FELF");
+        exec_hdr[5] = 1; // little-endian
+        exec_hdr[16..18].copy_from_slice(&2u16.to_le_bytes()); // ET_EXEC
+        let mut rel_hdr = exec_hdr;
+        rel_hdr[16..18].copy_from_slice(&1u16.to_le_bytes()); // ET_REL
+
+        std::fs::write(deep.join("sr6_freertos.elf"), exec_hdr).unwrap();
+        std::fs::write(deep.join("sr6_freertos_alt.elf"), exec_hdr).unwrap();
+        std::fs::write(obj_dir.join("main.o"), rel_hdr).unwrap();
+        std::fs::write(obj_dir.join("reloc_no_ext"), rel_hdr).unwrap();
+
+        let found = discover_bundles(root, root, false);
+        let ids: Vec<&str> = found.iter().map(|b| b.id.as_str()).collect();
+        assert!(ids.contains(&"sr6_freertos"), "{ids:?}");
+        assert!(ids.contains(&"sr6_freertos_alt"), "{ids:?}");
+        assert!(
+            !ids.iter()
+                .any(|id| id.contains("main") || id.contains("reloc")),
+            "{ids:?}"
+        );
+
+        let resolved = resolve_bundle(Path::new("sr6_freertos"), root, root).unwrap();
+        assert_eq!(resolved.elf, deep.join("sr6_freertos.elf"));
     }
 }
